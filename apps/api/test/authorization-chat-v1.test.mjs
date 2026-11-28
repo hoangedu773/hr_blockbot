@@ -117,6 +117,29 @@ test('late-arrival questions prioritize timekeeping evidence in Vietnamese with 
     await collection.deleteMany({ _id: { $in: Object.values(added.insertedIds) } });
   }
 });
+test('late-arrival chat cites a timekeeping guide when PDF extraction joins words', async () => {
+  const collection = mongoose.connection.collection('policies');
+  const { acl } = await collection.findOne({ _id: allowedDoc });
+  const guide = await collection.insertOne({
+    title: 'Hướng dẫn chấm công', version: 'fixture', acl,
+    chunks: [{ text: 'Xem lịch sửviệc làm, tổng giờcông, sốlần đi trễvà vềsớm.' }],
+  });
+  try {
+    for (const message of [
+      'tôi đi làm trễ dc k',
+      'Quy định đi trễ quá 15 phút',
+      'Tài liệu CHẤM CÔNG NHÂN VIÊN APP GUTA CAFE nói gì về đi trễ? Trả lời ngắn gọn.',
+    ]) {
+      const response = await request('staff', '/chat', { message });
+      assert.equal(response.status, 200);
+      assert.equal(response.body.decisionSource, 'policy-excerpt');
+      assert.match(response.body.reply, /đi trễvà vềsớm/);
+      assert.deepEqual(response.body.citations.map(({ document }) => document), ['Hướng dẫn chấm công']);
+    }
+  } finally {
+    await collection.deleteOne({ _id: guide.insertedId });
+  }
+});
 test('policy ranking ignores legacy vectors and receipts still bind the full stored document', async () => {
   const collection = mongoose.connection.collection('policies');
   await collection.updateOne({ _id: allowedDoc }, { $set: { chunks: [

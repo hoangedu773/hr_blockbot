@@ -81,31 +81,36 @@ function normalizeText(value: unknown): string {
   return String(value ?? "").normalize("NFC").toLocaleLowerCase("vi")
     .replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 }
-function termsOf(text: string): string[] {
-  return [...new Set(normalizeText(text).split(" ").filter((term) => term.length > 1 && !STOPWORDS.has(term)))].slice(0, 40);
+function termsOf(normalized: string): Set<string> {
+  const terms = new Set<string>();
+  for (const term of normalized.split(" ")) {
+    if (term.length > 1 && !STOPWORDS.has(term)) terms.add(term);
+    if (terms.size === 40) break;
+  }
+  return terms;
 }
 function expand(query: string): string[] {
-  const base = termsOf(query);
+  const base = termsOf(normalizeText(query));
   const extra: string[] = [];
-  for (const [pattern, words] of SYNONYMS) if (pattern.test(query)) extra.push(...words.flatMap((word) => termsOf(word)));
+  for (const [pattern, words] of SYNONYMS) {
+    if (pattern.test(query)) extra.push(...words.flatMap((word) => [...termsOf(normalizeText(word))]));
+  }
   return [...new Set([...base, ...extra])].slice(0, 60);
 }
-function countTerm(tokens: string[], term: string): number {
-  return tokens.reduce((count, token) => count + (token === term ? 1 : 0), 0);
-}
-function scoreText(queryTerms: string[], phrase: string, title: string, text: string): number {
+function scoreText(queryTerms: string[], normalizedPhrase: string, title: string, text: string): number {
   if (!queryTerms.length) return 0;
-  const titleTokens = termsOf(title), bodyTokens = termsOf(text);
+  const normalizedBody = normalizeText(text);
+  const titleTerms = termsOf(normalizeText(title));
+  const bodyTerms = termsOf(normalizedBody);
   let score = 0, matched = 0;
   for (const term of queryTerms) {
-    const inTitle = countTerm(titleTokens, term), inBody = countTerm(bodyTokens, term);
+    const inTitle = titleTerms.has(term), inBody = bodyTerms.has(term);
     if (inTitle || inBody) matched += 1;
-    score += inTitle * 3 + (inBody ? 1 + Math.log(inBody) : 0);
+    score += (inTitle ? 3 : 0) + (inBody ? 1 : 0);
   }
   const coverage = matched / queryTerms.length;
   score += coverage * 2;
-  const normalizedPhrase = normalizeText(phrase);
-  if (normalizedPhrase.length > 3 && normalizeText(text).includes(normalizedPhrase)) score += 5;
+  if (normalizedPhrase.length > 3 && normalizedBody.includes(normalizedPhrase)) score += 5;
   return score;
 }
 function bestChunks(queryTerms: string[], content: unknown, chunks: unknown): string {
@@ -136,7 +141,7 @@ function bestChunkMeta(queryTerms: string[], content: unknown, chunks: unknown):
 const retrievalFields = { title: 1, version: 1, content: 1, chunks: 1, acl: 1, attachments: 1 } as const;
 const candidateBatchSize = 32;
 const candidateParallelism = 4;
-const attendanceDelayEvidence = /(?:^|[^\p{L}\p{N}])(?:(?:đi|di|đến|den|tới|toi|vào|vao)(?:\s+(?:làm|lam|ca))?\s+(?:trễ|muộn|tre|muon)|(?:trễ|muộn|tre|muon)\s+(?:ca|giờ\s+làm|gio\s+lam))(?![\p{L}\p{N}])/iu;
+const attendanceDelayEvidence = /(?:^|[^\p{L}\p{N}])(?:(?:đi|di|đến|den|tới|toi|vào|vao)(?:\s+(?:làm|lam|ca))?\s+(?:trễ|muộn|tre|muon)(?:(?![\p{L}\p{N}])|(?=và\s+về\s*sớm(?![\p{L}\p{N}])))|(?:trễ|muộn|tre|muon)\s+(?:ca|giờ\s+làm|gio\s+lam)(?![\p{L}\p{N}]))/iu;
 
 function attendanceExcerpt(text: string) {
   const clean = text.normalize("NFC").replace(/https?:\/\/[^\s)\]>]+/giu, "").replace(/\s+/gu, " ").trim();
@@ -160,7 +165,9 @@ function bestAttendanceChunk(content: unknown, chunks: unknown) {
 
 export function isAttendanceDelayQuestion(query: string): boolean {
   const folded = normalizeText(query).normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
-  return /^(?:cho (?:toi|minh|em) hoi )?(?:neu )?(?:(?:toi|minh|em) )?(?:di|den|toi) (?:lam )?(?:tre|muon)(?: (?:thi sao|co sao khong|co sao k|duoc khong|duoc k|dc ko|dc k|dc khong|co duoc khong|co duoc k|xu ly the nao|phai lam sao|co bi phat khong|bi phat khong))?$/.test(folded);
+  return /^(?:cho (?:toi|minh|em) hoi )?(?:neu )?(?:(?:toi|minh|em) )?(?:di|den|toi) (?:lam )?(?:tre|muon)(?: (?:thi sao|co sao khong|co sao k|duoc khong|duoc k|dc ko|dc k|dc khong|co duoc khong|co duoc k|xu ly the nao|phai lam sao|co bi phat khong|bi phat khong))?$/.test(folded)
+    || /^quy dinh (?:ve )?di (?:lam )?(?:tre|muon)(?: (?:(?:qua |tu )?\d{1,3} phut|duoc neu o dau))?$/.test(folded)
+    || /^tai lieu cham cong nhan vien app guta cafe(?: pdf)? noi gi ve di (?:lam )?(?:tre|muon)(?: tra loi ngan gon)?$/.test(folded);
 }
 
 function retrievalSnapshot(document: Record<string, any>) {
@@ -206,6 +213,7 @@ export async function approvedDocuments(user: AuthenticatedUser, query = "", onS
   }
   // Filter BEFORE text scoring/projection/context/provider. Missing ACL never means public.
   const queryTerms = attendanceTerms.length ? attendanceTerms : expand(query);
+  const phrase = normalizeText(query);
   const allowed = candidates.filter((document) => documentAllowed(user, document));
   onStage?.("policy_ranking");
   const scored = allowed.flatMap((document: any) => {
@@ -213,7 +221,7 @@ export async function approvedDocuments(user: AuthenticatedUser, query = "", onS
       : bestChunkMeta(queryTerms, document.content, document.chunks);
     if (!best) return [];
     const enriched = { ...document, __bestArticle: best.article ?? null, __bestScore: best.score ?? null };
-    const score = scoreText(queryTerms, query, String(document.title ?? ""), best.text);
+    const score = scoreText(queryTerms, phrase, String(document.title ?? ""), best.text);
     return [{ document: enriched, text: best.text, score: attendanceTerms.length ? Math.max(1, score) : score, article: best.article }];
   });
   const positive = queryTerms.length ? scored.filter((row) => row.score > 0).sort((a, b) => b.score - a.score) : scored;
@@ -223,12 +231,13 @@ export async function approvedDocuments(user: AuthenticatedUser, query = "", onS
   // Load complete data only for the documents we will cite, preserving existing
   // receipt digests. A concurrent edit or ACL change invalidates the candidate.
   onStage?.("policy_receipt_read");
-  const full = await policies.find<{ _id: mongoose.Types.ObjectId; title?: unknown; version?: unknown }>(
-    { _id: { $in: ranked.map(({ document }) => document._id) } }, { projection: retrievalFields },
-  ).toArray();
-  const currentById = new Map(full.map((document) => [String(document._id), document]));
-  return ranked.flatMap((row) => {
-    const current = currentById.get(String(row.document._id));
+  const full = await Promise.all(ranked.map(({ document }) => policies.findOne<{
+    _id: mongoose.Types.ObjectId;
+    title?: unknown;
+    version?: unknown;
+  }>({ _id: document._id }, { projection: retrievalFields })));
+  return ranked.flatMap((row, index) => {
+    const current = full[index];
     if (!current || !documentAllowed(user, current)
       || documentReceipt(retrievalSnapshot(current)).digest !== documentReceipt(row.document).digest) return [];
     return [{ ...row, document: { ...current, __bestArticle: row.article, __bestScore: row.document.__bestScore } }];

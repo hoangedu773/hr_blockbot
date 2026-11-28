@@ -1171,7 +1171,7 @@ async function replyWithAttendancePolicy(authorization: Awaited<ReturnType<typeo
   const excerpts = (Array.isArray(result) ? result as Array<{ text: string }> : []).map(({ text }) => `> ${text}`);
   return {
     reply: excerpts.length
-      ? "Mình tìm thấy các đoạn sau về việc đi trễ hoặc đi muộn:\n\n" + excerpts.join("\n\n")
+      ? "Mình tìm thấy nội dung sau về việc đi trễ hoặc đi muộn. Nếu cần xác nhận có được vào ca muộn hoặc cách xử lý, bạn có thể hỏi quản lý ca.\n\n" + excerpts.join("\n\n")
       : "Mình chưa tìm thấy quy định về đi trễ trong tài liệu bạn có quyền xem. Bạn có thể hỏi quản lý ca để xác nhận.",
     citations: [], attachments: [], proposedAction: null, abstain: !excerpts.length,
     decisionSource: "policy-excerpt",
@@ -1190,8 +1190,11 @@ export async function revalidateChatAuthorization(user: AuthenticatedUser, reque
   if (row.contextHash !== contextHash(current)) throw new WorkflowError(409, "CHAT_AUTHORIZATION_CHANGED", "Authority changed while generating a response");
   const citations: { document: string; version: string; score: number; article?: string }[] = [];
   const attachments: { title: string; type: "pdf" | "image"; url: string; fileName: string }[] = [];
+  const documents = row.documents.length ? await mongoose.connection.collection("policies")
+    .find({ _id: { $in: row.documents.map((receipt) => objectId(receipt.documentId)) } }).toArray() : [];
+  const documentsById = new Map(documents.map((document) => [String(document._id), document]));
   for (const receipt of row.documents) {
-    const document = await mongoose.connection.collection("policies").findOne({ _id: objectId(receipt.documentId) });
+    const document = documentsById.get(receipt.documentId);
     if (!document || !documentAllowed(current, document) || documentReceipt(document).digest !== receipt.digest) {
       throw new WorkflowError(403, "DOCUMENT_ACCESS_CHANGED", "Document ACL changed during response");
     }
@@ -1203,10 +1206,17 @@ export async function revalidateChatAuthorization(user: AuthenticatedUser, reque
       attachments.push({ title: String(document.title), type: attachment.category === "pdf" ? "pdf" : "image", url, fileName: String(attachment.filename) });
     }
   }
-  for (const receipt of row.projects) {
-    const project = await visibleProject(current, receipt.projectId);
-    if ((project.version ?? 1) !== receipt.version) {
-      throw new WorkflowError(409, "CHAT_RESOURCE_CHANGED", "Project changed during response");
+  if (row.projects.length) {
+    const projectIds = row.projects.map((receipt) => objectId(receipt.projectId));
+    const projects = await ProjectModel.find({ $and: [{ _id: { $in: projectIds } }, projectReadScope(current)] })
+      .select("version").lean();
+    const versions = new Map(projects.map((project) => [String(project._id), project.version ?? 1]));
+    for (const receipt of row.projects) {
+      const version = versions.get(receipt.projectId);
+      if (version === undefined) throw new WorkflowError(404, "RESOURCE_NOT_FOUND", "Không tìm thấy công việc.");
+      if (version !== receipt.version) {
+        throw new WorkflowError(409, "CHAT_RESOURCE_CHANGED", "Project changed during response");
+      }
     }
   }
   for (const receipt of row.schedules ?? []) {
