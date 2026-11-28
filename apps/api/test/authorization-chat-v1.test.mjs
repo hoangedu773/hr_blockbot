@@ -84,6 +84,27 @@ test('gateway isolates same-department stores for tasks, directory and ACL retri
   assert.equal(documentAllowed(actor, { acl: { reviewStatus: 'APPROVED', approvalRef: 'tier-test', tier: 'T2_OPERATIONAL', classification: 'operational', allowedProfiles: ['staff'], validFrom: new Date(Date.now() - 60000).toISOString(), validUntil: null, revokedAt: null, scopeKind: 'global', storeIds: [] } }), true);
   await assert.rejects(tool('submit_report', { projectId: String(ownProject._id) }), (error) => error.status === 409);
 });
+test('late-arrival questions prioritize timekeeping evidence in Vietnamese with or without accents', async () => {
+  const collection = mongoose.connection.collection('policies');
+  const { acl } = await collection.findOne({ _id: allowedDoc });
+  const added = await collection.insertMany([
+    { title: 'Quy định chấm công', chunks: [{ article: 'Điều 2', text: 'Đi muộn cần báo quản lý.' }], version: 'fixture', acl },
+    { title: 'Tôi đi làm', content: 'Hướng dẫn chuẩn bị ca làm.', version: 'fixture', acl },
+  ]);
+  try {
+    const actor = await principal('staff');
+    for (const query of ['tôi đi làm trễ dc k', 'toi di lam tre dc k']) {
+      const bound = await beginAuthorizedChat(actor);
+      const { result } = await executeGatewayTool(bound.delegationToken, {
+        requestId: bound.requestId, tool: 'query_policy', args: { query },
+      });
+      assert.deepEqual(result.map(({ documentId }) => documentId), [String(added.insertedIds[0])]);
+      assert.match(result[0].text, /Đi muộn cần báo quản lý/);
+    }
+  } finally {
+    await collection.deleteMany({ _id: { $in: Object.values(added.insertedIds) } });
+  }
+});
 test('policy ranking ignores legacy vectors and receipts still bind the full stored document', async () => {
   const collection = mongoose.connection.collection('policies');
   await collection.updateOne({ _id: allowedDoc }, { $set: { chunks: [

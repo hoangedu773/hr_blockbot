@@ -134,6 +134,13 @@ function bestChunkMeta(queryTerms: string[], content: unknown, chunks: unknown):
 }
 
 const retrievalFields = { title: 1, version: 1, content: 1, chunks: 1, acl: 1, attachments: 1 } as const;
+const candidateBatchSize = 32;
+const candidateParallelism = 4;
+
+function attendanceDelayTerms(query: string): string[] {
+  const folded = normalizeText(query).normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
+  return /\b(?:di|den|toi) (?:lam )?(?:tre|muon)\b/.test(folded) ? ["trễ", "muộn", "tre", "muon"] : [];
+}
 
 function retrievalSnapshot(document: Record<string, any>) {
   return {
@@ -154,16 +161,30 @@ export async function approvedDocuments(user: AuthenticatedUser, query = "", onS
     "acl.classification": { $in: ["operational", "technical"] } }, { projection: { acl: 1 } }).limit(500).toArray();
   const ids = metadata.filter((document) => documentAllowed(user, document)).map((document) => document._id);
   if (!ids.length) return [];
+  const attendanceTerms = attendanceDelayTerms(query);
+  const attendanceFilter = attendanceTerms.length ? {
+    $or: ["title", "content", "chunks", "chunks.text"].map((field) => ({
+      [field]: { $regex: `(?<![\\p{L}\\p{N}])(?:${attendanceTerms.flatMap((term) => [term, term.normalize("NFD")]).join("|")})(?![\\p{L}\\p{N}])`, $options: "i" },
+    })),
+  } : {};
   // Only ACL-approved IDs are allowed into content retrieval. Recheck the ACL
   // from the content snapshot as well, in case it changed between the two reads.
   onStage?.("policy_candidate_read");
-  const candidates = await policies.aggregate([
-    { $match: { _id: { $in: ids } } },
+  const readBatch = (batch: typeof ids) => policies.aggregate([
+    { $match: { _id: { $in: batch }, ...attendanceFilter } },
     { $project: retrievalFields },
     { $unset: "chunks.embedding" },
   ]).toArray();
+  const candidates = [];
+  const batchSize = attendanceTerms.length ? ids.length : candidateBatchSize;
+  for (let offset = 0; offset < ids.length; offset += batchSize * candidateParallelism) {
+    const wave = ids.slice(offset, offset + batchSize * candidateParallelism);
+    const batches = await Promise.all(Array.from({ length: Math.ceil(wave.length / batchSize) }, (_, index) =>
+      readBatch(wave.slice(index * batchSize, (index + 1) * batchSize))));
+    candidates.push(...batches.flat());
+  }
   // Filter BEFORE text scoring/projection/context/provider. Missing ACL never means public.
-  const queryTerms = expand(query);
+  const queryTerms = attendanceTerms.length ? attendanceTerms : expand(query);
   const allowed = candidates.filter((document) => documentAllowed(user, document));
   onStage?.("policy_ranking");
   const scored = allowed.map((document: any) => {
