@@ -50,6 +50,17 @@ async function recompute(e:C.PerformanceEvaluation,inputs:any[],u:User){const ro
 async function evaluatorAuthority(u:User,e:C.PerformanceEvaluation,cap:C.AuthorizationCapability){if(u.employeeId!==e.evaluatorEmployeeId)pfail('RBAC_DENIED','Chỉ người chấm trực tiếp đã ghi nhận được thao tác.',403);await directManager(u,e.employeeId,e.storeId,cap);}
 function scoreDigest(e:C.PerformanceEvaluation){return digest({evaluationId:e.id,employeeId:e.employeeId,evaluatorEmployeeId:e.evaluatorEmployeeId,period:e.period,policyId:e.policyId,frameworkId:e.frameworkId,frameworkVersion:e.frameworkVersion,scoreVersion:e.finalScoreVersion,finalScore:e.finalScore,dataStatus:e.dataStatus,dataCoveragePercent:e.dataCoveragePercent,criteriaScores:e.criteriaScores,taskBreakdown:[...e.taskBreakdown].sort((a,b)=>a.taskId.localeCompare(b.taskId)||(a.segmentId??'').localeCompare(b.segmentId??'')),taskGroupScore:e.taskGroupScore});}
 function currentResultAcceptance(e:C.PerformanceEvaluation){const a=e.resultAcceptance;return !!a&&a.employeeId===e.employeeId&&a.evaluationVersion+1===e.version&&a.scoreVersion===e.finalScoreVersion&&a.score===e.finalScore&&a.scoreDigest===scoreDigest(e)&&!!e.provisionalAt&&a.acceptedAt>=e.provisionalAt;}
+function currentDisputeAcceptance(e:C.PerformanceEvaluation){
+ if(!e.reconsideration||!['ACCEPTED','WITHDRAWN'].includes(e.reconsideration.status))return false;
+ const publishedDigest=scoreDigest(e);
+ return e.history.some(h=>{
+  if(h.actorEmployeeId!==e.employeeId)return false;
+  const after=h.after as C.PerformanceEvaluation;
+  if(after.id!==e.id||after.finalScoreVersion!==e.finalScoreVersion||after.reconsideration?.id!==e.reconsideration!.id||after.reconsideration?.status!==e.reconsideration!.status||!Array.isArray(after.criteriaScores)||!Array.isArray(after.taskBreakdown))return false;
+  const ownConsent=h.action==='EVALUATION_RECONSIDERATION-RESPONSE'||h.action==='EVALUATION_APPEAL-DECISION'&&after.appeal?.status==='WITHDRAWN'&&after.appeal.id===e.appeal?.id;
+  return ownConsent&&scoreDigest(after)===publishedDigest;
+ });
+}
 function openDispute(e:C.PerformanceEvaluation){return !!(e.reconsideration&&['REQUESTED','RESPONDED','ESCALATED'].includes(e.reconsideration.status)||e.appeal&&['REQUESTED','IN_REVIEW','RETURNED'].includes(e.appeal.status));}
 async function requireCurrentPublishedScore(e:C.PerformanceEvaluation,u:User){const current=await recompute(e,manualInputs(e),u);if(current.dataStatus!=='SUFFICIENT'||current.finalScore===null||e.dataStatus!=='SUFFICIENT'||e.finalScore===null)pfail('DATA_INSUFFICIENT','Chưa đủ dữ liệu để công bố chính thức.');if(scoreDigest({...e,...current} as C.PerformanceEvaluation)!==scoreDigest(e))pfail('PROVISIONAL_ONLY','Dữ liệu chấm điểm đã đổi; cần chấm lại và mở thời hạn kiến nghị mới.');}
 const evaluationInputs:Record<string,any>={'self-review':C.PerformanceSelfReviewRequestSchema,'accept-result':C.PerformanceResultAcceptanceRequestSchema,'manager-score':C.PerformanceManagerScoreRequestSchema,finalize:C.PerformanceReasonRequestSchema,reconsideration:C.PerformanceDisputeRequestSchema,'reconsideration-response':C.PerformanceReconsiderationResponseRequestSchema,appeal:C.PerformanceDisputeRequestSchema,'appeal-decision':C.PerformanceAppealDecisionRequestSchema,correct:C.PerformanceManagerScoreRequestSchema};
@@ -66,7 +77,7 @@ export async function mutatePerformanceEvaluation(user:User,id:string,action:str
  else if(action==='finalize'){
   if(openDispute(e))pfail('PROVISIONAL_ONLY','Còn kiến nghị/khiếu nại đang mở.');
   if(e.evaluationStatus==='MANAGER_REVIEW'){changes={evaluationStatus:'PROVISIONAL',provisionalAt:at,reconsiderationDeadlineAt:addWorkingDays(new Date(),rules.reconsiderationWindowWorkingDays).toISOString(),finalScoreVersion:e.finalScoreVersion+1,resultAcceptance:null};}
-  else if(e.evaluationStatus==='PROVISIONAL'){if(e.reconsiderationDeadlineAt&&at<=e.reconsiderationDeadlineAt&&!['ACCEPTED','WITHDRAWN'].includes(e.reconsideration?.status??'')&&!currentResultAcceptance(e))pfail('PROVISIONAL_ONLY','Chưa hết thời hạn kiến nghị và nhân viên chưa đồng ý với kết quả hiện tại.');if(e.appealDeadlineAt&&at<=e.appealDeadlineAt)pfail('PROVISIONAL_ONLY','Chưa hết thời hạn khiếu nại.');await requireCurrentPublishedScore(e,u);changes={evaluationStatus:'FINAL',finalizedAt:at,finalScoreVersion:e.finalScoreVersion+1};}
+  else if(e.evaluationStatus==='PROVISIONAL'){if(e.reconsiderationDeadlineAt&&at<=e.reconsiderationDeadlineAt&&!currentDisputeAcceptance(e)&&!currentResultAcceptance(e))pfail('PROVISIONAL_ONLY','Chưa hết thời hạn kiến nghị và nhân viên chưa đồng ý với kết quả hiện tại.');if(e.appealDeadlineAt&&at<=e.appealDeadlineAt)pfail('PROVISIONAL_ONLY','Chưa hết thời hạn khiếu nại.');await requireCurrentPublishedScore(e,u);changes={evaluationStatus:'FINAL',finalizedAt:at,finalScoreVersion:e.finalScoreVersion+1};}
   else pfail('INVALID_STATE','Chưa có điểm chờ công bố.');
  }else if(action==='reconsideration'){
   if(e.evaluationStatus!=='PROVISIONAL'||e.reconsideration||!e.reconsiderationDeadlineAt||at>e.reconsiderationDeadlineAt)pfail('INVALID_STATE','Kiến nghị ngoài thời hạn hoặc đã có một vòng kiến nghị.');validateDisputeRefs(e,input);changes={evaluationStatus:'PENDING_DISPUTE',reconsideration:newDispute(e,u,input,at,rules.evaluatorResponseWorkingDays)};

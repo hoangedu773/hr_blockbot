@@ -146,6 +146,40 @@ test('employee can still reconsider after consenting; disputes clear consent and
   assert.equal(e.appeal.escalationLevel, 2);
 });
 
+test('resolved dispute consent applies only to its published score, including legacy accept and withdraw paths', async () => {
+  async function closeDispute(e, decision) {
+    e = await mutation(staff, e, 'reconsideration', dispute);
+    if (decision === 'APPEAL_WITHDRAWN') {
+      e = await mutation(sm, e, 'reconsideration-response', { ...reason, decision: 'UPHELD' });
+      e = await mutation(staff, e, 'appeal', dispute);
+      return mutation(staff, e, 'appeal-decision', { ...reason, decision: 'WITHDRAWN' });
+    }
+    return mutation(staff, e, 'reconsideration-response', { ...reason, decision });
+  }
+  for (const decision of ['ACCEPTED', 'WITHDRAWN', 'APPEAL_WITHDRAWN']) {
+    // Retain the established path for accepting/withdrawing an unchanged result.
+    await EvaluationModel.deleteMany({});
+    let e = await publish();
+    e = await closeDispute(e, decision);
+    assert.equal(e.resultAcceptance, null);
+    assert.equal((await mutation(sm, e, 'finalize')).evaluationStatus, 'FINAL');
+
+    // A later publication must not inherit that old consent, even at equal total.
+    await EvaluationModel.deleteMany({});
+    e = await publish();
+    e = await closeDispute(e, decision);
+    const acceptedVersion = e.finalScoreVersion;
+    e = await mutation(sm, e, 'manager-score', { ...reason, criteriaScores: manualScores('STAFF', decision === 'ACCEPTED' ? 95 : 80) });
+    e = await mutation(sm, e, 'finalize');
+    assert.equal(e.reconsideration.status, decision === 'APPEAL_WITHDRAWN' ? 'ACCEPTED' : decision);
+    assert.equal(e.finalScoreVersion, acceptedVersion + 1);
+    assert.equal(e.resultAcceptance, null);
+    await assert.rejects(mutation(sm, e, 'finalize'), blocked('PROVISIONAL_ONLY'));
+    e = await mutation(staff, e, 'accept-result', {});
+    assert.equal((await mutation(sm, e, 'finalize')).evaluationStatus, 'FINAL');
+  }
+});
+
 test('zero is valid consent; null and insufficient scores cannot be accepted or finalized early', async () => {
   let zero = await publish(0);
   assert.equal(zero.finalScore, 0);
