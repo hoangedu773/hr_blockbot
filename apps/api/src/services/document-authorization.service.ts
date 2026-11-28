@@ -178,7 +178,9 @@ export async function approvedDocuments(user: AuthenticatedUser, query = "", onS
   // Load complete data only for the documents we will cite, preserving existing
   // receipt digests. A concurrent edit or ACL change invalidates the candidate.
   onStage?.("policy_receipt_read");
-  const full = await policies.find({ _id: { $in: ranked.map(({ document }) => document._id) } }, { projection: retrievalFields }).toArray();
+  const full = await policies.find<{ _id: mongoose.Types.ObjectId; title?: unknown; version?: unknown }>(
+    { _id: { $in: ranked.map(({ document }) => document._id) } }, { projection: retrievalFields },
+  ).toArray();
   const currentById = new Map(full.map((document) => [String(document._id), document]));
   return ranked.flatMap((row) => {
     const current = currentById.get(String(row.document._id));
