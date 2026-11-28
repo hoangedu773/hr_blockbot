@@ -15,6 +15,19 @@ router.post("/internal/authorization/tools", endpoint(async (req, res) => {
   if (!serviceKeyValid(String(req.headers["x-ai-service-key"] ?? ""))) throw new WorkflowError(401, "UNAUTHENTICATED", "Service authentication required");
   const token = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
   res.setHeader("Cache-Control", "private, no-store");
-  res.json(await executeGatewayTool(token, req.body));
+  const started = performance.now();
+  let current: { requestId: string; tool: string; stage: string; started: number } | undefined;
+  res.once("close", () => {
+    const elapsedMs = Math.round(performance.now() - started);
+    if (!current || (res.writableFinished && elapsedMs < 1_000)) return;
+    const { requestId, tool, stage, started: stageStarted } = current;
+    console.warn("[chat-scoped-callback]", { requestId, tool, stage, elapsedMs,
+      stageElapsedMs: Math.round(performance.now() - stageStarted),
+      status: res.writableFinished ? res.statusCode : 499 });
+  });
+  const result = await executeGatewayTool(token, req.body, (requestId, tool, stage) => {
+    current = { requestId, tool, stage, started: performance.now() };
+  });
+  res.json(result);
 }));
 export default router;

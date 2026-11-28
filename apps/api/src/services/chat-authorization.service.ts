@@ -864,7 +864,8 @@ export async function readDepartmentKpi(user: AuthenticatedUser, resolvedPeriod:
     averageMachineScore: average(published.map((row) => row.machineScore).filter((value) => typeof value === "number")),
     note: "Chỉ số tổng hợp; không trả điểm hay nhận xét của từng nhân viên." };
 }
-export async function executeGatewayTool(token: string, body: unknown) {
+export async function executeGatewayTool(token: string, body: unknown,
+  onStage?: (requestId: string, tool: string, stage: string) => void) {
   const parsed = GatewayToolRequestSchema.safeParse(body);
   if (!parsed.success) throw new WorkflowError(400, "VALIDATION_FAILED", "Tool/arguments are not allowlisted");
   let payload;
@@ -872,11 +873,15 @@ export async function executeGatewayTool(token: string, body: unknown) {
   catch { throw new WorkflowError(401, "UNAUTHENTICATED", "Invalid scoped tool token"); }
   const { requestId, tool, args } = parsed.data;
   if (!payload.sub || payload.purpose !== "authorized-tools" || payload.requestId !== requestId || !Number.isSafeInteger(payload.av)) throw new WorkflowError(401, "UNAUTHENTICATED", "Scoped token binding mismatch");
+  const stage = (name: string) => onStage?.(requestId, tool, name);
+  stage("receipt_read");
   const request = await receipts().findOne({ _id: requestId, userId: payload.sub as string, securityVersion: payload.av as number, status: "ACTIVE", expiresAt: { $gt: new Date() } });
   if (!request) throw new WorkflowError(403, "CHAT_REQUEST_UNAVAILABLE", "Request expired or closed");
+  stage("principal_read");
   const user = await resolvePrincipal({ sub: payload.sub as string, role: "Employee", securityVersion: payload.av as number, sid: request.sid ?? undefined });
   requireCapability(user, "chatbot.data_read", { userId: user.userId, employeeId: user.employeeId });
   if (request.contextHash !== contextHash(user)) throw new WorkflowError(409, "CHAT_AUTHORIZATION_CHANGED", "Authority changed during context preparation");
+  stage("tool_execution");
   let result: unknown,
     documents: DocumentReceipt[] = [],
     projects: ProjectReceipt[] = [],
@@ -1031,6 +1036,7 @@ export async function executeGatewayTool(token: string, body: unknown) {
     result = await readDirectory(user);
     directoryReads.push({ digest: digest(result) });
   } else if (tool === "query_policy") {
+    stage("policy_retrieval");
     const rows = await approvedDocuments(user, args.query ?? "");
     documents = rows.map(({ document }) => documentReceipt(document));
     result = rows.map(({ document, text }) => ({ documentId: String(document._id), title: String(document.title ?? ""), version: String(document.version ?? ""), text: text.slice(0, 5000) }));
@@ -1116,6 +1122,7 @@ export async function executeGatewayTool(token: string, body: unknown) {
   if (tool === "validate_context") result = { valid: true };
   // Only an unknown tool falls back; every handled branch above must keep its result.
   if (result === undefined) result = { unavailable: true, reason: "Tool is outside Authorization V1; no guessed data" };
+  stage("receipt_write");
   const record = await receipts().updateOne({ _id: requestId, status: "ACTIVE", expiresAt: { $gt: new Date() } },
     { $addToSet: { documents: { $each: documents }, projects: { $each: projects }, schedules: { $each: schedules }, performanceEvaluations: { $each: performanceEvaluations },
       revenueReads: { $each: revenueReads }, legacyEvaluations: { $each: legacyEvaluations }, candidateSuggestions: { $each: candidateSuggestions },
