@@ -5,7 +5,7 @@ import { TaskInstanceModel as Task } from '../models/TaskInstance.js';
 import { PerformanceKpiPolicyModel as Policy } from '../models/PerformanceKpiPolicy.js';
 import type { AuthenticatedUser as User } from '../middlewares/auth.middleware.js';
 import { pfresh,pwrite,pid,pget,pupdate,pdto,pfail,nowIso,replay,checkVersion,directManager,directEdge,scopedRead,ownAuthority,profile,subject,pHistory,verifyHistory,employeeRole,policyAuthority } from './performance-kpi-common.service.js';
-import { requireCapability,resourceScope } from './authorization-scope.service.js';
+import { requireCapability,resourceScope,hasCapability,allowedStoreIds } from './authorization-scope.service.js';
 import { addWorkingDays,periodRangeVN } from './revenue-kpi-calc.service.js';
 import { calculatePerformanceCriteria,taskBreakdown,convertRevenueAchievement,roundScore } from './performance-kpi-scoring.service.js';
 const oid=(s:string)=>new mongoose.Types.ObjectId(s);
@@ -20,7 +20,21 @@ export async function openPerformancePeriod(user:User,period:string,body:any){C.
  }
  const policy=await pupdate(Policy,C.PerformancePolicySchema,p,{status:'OPEN',openedAt:p.openedAt??nowIso()},u,'PERIOD_OPENED',input);return {policy,evaluations:records};});}
 async function findEvaluator(employeeId:string,storeId:string,role:string){const edges=await mongoose.connection.collection('management_relations').find({employeeId:oid(employeeId),storeId:oid(storeId)}).limit(101).toArray();if(edges.length>100)pfail('RESPONSIBILITY_CONFLICT','Có quá nhiều quan hệ cần xác minh.');const eligible=[];for(const edge of edges){const managerId=String(edge.managerEmployeeId);if(!await directEdge(managerId,employeeId,storeId))continue;const users=await mongoose.connection.collection('users').find({employeeId:oid(managerId),status:'active','authorization.profile':role==='SM'?'am':'sm'}).limit(2).toArray();if(users.length===1)eligible.push(managerId);}if(new Set(eligible).size!==1)pfail('REPORTING_RELATION_REQUIRED','Cần đúng một người quản lý trực tiếp đã phê duyệt.',403);return eligible[0];}
-async function listPerformanceEvaluationsInternal(u:User,period:string){const rows:any[]=await Evaluation.find({period,frameworkVersion:{$gte:2}}).limit(5001).lean();if(rows.length>5000)pfail('DATA_INSUFFICIENT','Danh sách vượt giới hạn kiểm tra.');const result:C.PerformanceEvaluation[]=[];for(const row of rows){const e=C.PerformanceEvaluationSchema.parse(row.performanceSnapshot);try{await scopedRead(u,e.employeeId,e.storeId);result.push(e);}catch(err:any){if(err.status!==403)throw err;}}return result;}
+async function listPerformanceEvaluationsInternal(u:User,period:string){
+ const readable:Record<string,unknown>[]=[];
+ if(u.employeeId&&hasCapability(u,'performance_kpi.read_self'))readable.push({'performanceSnapshot.employeeId':u.employeeId});
+ const storeIds=hasCapability(u,'performance_kpi.read_scope')?allowedStoreIds(u,'performance_kpi.read_scope'):[];
+ if(storeIds.length)readable.push({'performanceSnapshot.storeId':{$in:storeIds}});
+ if(!readable.length)return [];
+ // Bound the database read before parsing audit-heavy snapshots. Per-row checks
+ // still enforce direct management, reporting restrictions and current grants.
+ const rows:any[]=await Evaluation.find({period,frameworkVersion:{$gte:2},$or:readable})
+  .select({performanceSnapshot:1,_id:0}).limit(5001).lean();
+ if(rows.length>5000)pfail('DATA_INSUFFICIENT','Danh sách vượt giới hạn kiểm tra.');
+ const result:C.PerformanceEvaluation[]=[];
+ for(const row of rows){const e=C.PerformanceEvaluationSchema.parse(row.performanceSnapshot);try{await scopedRead(u,e.employeeId,e.storeId);result.push(e);}catch(err:any){if(err.status!==403)throw err;}}
+ return result;
+}
 export async function listPerformanceEvaluations(user:User,period:string){C.PerformanceMonth.parse(period);return listPerformanceEvaluationsInternal(await pfresh(user),period);}
 async function recompute(e:C.PerformanceEvaluation,inputs:any[],u:User){const rows=(await Task.find({$or:[{assigneeEmployeeId:e.employeeId},{'responsibilitySegments.employeeId':e.employeeId}]}).limit(501).lean()).map(r=>pdto(C.TaskInstanceSchema,r));if(rows.length>500)pfail('DATA_INSUFFICIENT','Số nhiệm vụ vượt giới hạn đối chiếu.');const tasks=taskBreakdown(rows,e.employeeId,e.period);let revenue:number|null=null;
  if(e.role==='SM'){const assignments=await mongoose.connection.collection('revenue_kpi_assignments').find({period:e.period,unitType:'STORE',assigneeEmployeeId:e.employeeId,storeId:e.storeId,status:{$ne:'CANCELLED'}}).limit(3).toArray();if(assignments.length===1){const a=assignments[0];const result=await mongoose.connection.collection('revenue_kpi_results').findOne({assignmentId:String(a._id)},{sort:{version:-1}});if(result&&['CONFIRMED','CORRECTED'].includes(String(result.status))&&result.assignmentVersion===a.version&&result.dataKind!=='none'&&typeof result.achievementPercent==='number')revenue=convertRevenueAchievement(result.achievementPercent,e.policySnapshot.policy.revenueConversion);}}
