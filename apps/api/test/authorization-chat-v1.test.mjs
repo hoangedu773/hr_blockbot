@@ -140,6 +140,32 @@ test('late-arrival chat cites a timekeeping guide when PDF extraction joins word
     await collection.deleteOne({ _id: guide.insertedId });
   }
 });
+test('explicit policy lookup prioritizes relevant authorized titles and falls back to content when needed', async () => {
+  const policies = mongoose.connection.collection('policies');
+  const { acl } = await policies.findOne({ _id: allowedDoc });
+  const added = await policies.insertMany([
+    { title: 'Quy định xử phạt nộp trễ doanh thu', content: 'Biên bản nộp trễ doanh thu do quản lý lập.', version: 'fixture', acl },
+    { title: 'Quy định xử phạt xác nhận đơn online trễ', content: 'Cửa hàng nộp báo cáo doanh thu hàng ngày.', version: 'fixture', acl },
+    { title: 'Quy trình xử lý két tiền lệch', content: 'Tài liệu có phạm vi riêng.', version: 'fixture', acl: { ...acl, allowedProfiles: ['hr'] } },
+    { title: 'Sổ tay tại cửa hàng', content: 'Nếu két tiền lệch, nhân viên liên hệ ca trưởng.', version: 'fixture', acl },
+  ]);
+  try {
+    const actor = await principal('staff');
+    const lookup = async (query) => {
+      const bound = await beginAuthorizedChat(actor);
+      const { result } = await executeGatewayTool(bound.delegationToken, {
+        requestId: bound.requestId, tool: 'query_policy', args: { query },
+      });
+      return result.map(({ documentId }) => documentId);
+    };
+    assert.deepEqual(await lookup('Quy định xử phạt nộp trễ doanh thu'), [String(added.insertedIds[0])]);
+    const cash = await lookup('Quy trình xử lý két tiền lệch');
+    assert.equal(cash[0], String(added.insertedIds[3]));
+    assert.ok(!cash.includes(String(added.insertedIds[2])));
+  } finally {
+    await policies.deleteMany({ _id: { $in: Object.values(added.insertedIds) } });
+  }
+});
 test('policy ranking ignores legacy vectors and receipts still bind the full stored document', async () => {
   const collection = mongoose.connection.collection('policies');
   await collection.updateOne({ _id: allowedDoc }, { $set: { chunks: [

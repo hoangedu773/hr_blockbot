@@ -181,14 +181,36 @@ function retrievalSnapshot(document: Record<string, any>) {
   };
 }
 
+const policyTitleStopwords = new Set(["về", "của", "và", "theo", "hiện", "hành", "tại", "guta", "xử", "lý", "gì", "nào", "không"]);
+
+function matchingPolicyTitles<T extends { title?: string }>(documents: T[], subject: string): T[] {
+  const keywords = [...termsOf(subject)].filter((term) => !policyTitleStopwords.has(term));
+  if (keywords.length < 2) return [];
+
+  const phrases = keywords.slice(1).map((term, index) => `${keywords[index]} ${term}`);
+  const minimumOverlap = Math.max(2, Math.ceil(keywords.length / 2));
+  const titles = documents.flatMap((document) => {
+    const title = normalizeText(document.title);
+    const titleTerms = new Set(title.split(" "));
+    const overlap = keywords.filter((term) => titleTerms.has(term)).length;
+    if (overlap < minimumOverlap) return [];
+    const paddedTitle = ` ${title} `;
+    const phraseCount = phrases.filter((phrase) => paddedTitle.includes(` ${phrase} `)).length;
+    return phraseCount ? [{ document, score: overlap + 2 * phraseCount }] : [];
+  });
+  return titles.sort((a, b) => b.score - a.score).slice(0, 5).map(({ document }) => document);
+}
+
 export async function approvedDocuments(user: AuthenticatedUser, query = "", onStage?: (name: string) => void) {
   if (!hasCapability(user, "policies.read")) return [];
   const policies = mongoose.connection.collection("policies");
   onStage?.("policy_acl_read");
-  const metadata = await policies.find({ "acl.reviewStatus": "APPROVED", "acl.allowedProfiles": user.authorization!.profile,
-    "acl.classification": { $in: ["operational", "technical"] } }, { projection: { acl: 1 } }).limit(500).toArray();
-  const ids = metadata.filter((document) => documentAllowed(user, document)).map((document) => document._id);
-  if (!ids.length) return [];
+  const metadata = await policies.find<{ _id: mongoose.Types.ObjectId; acl?: unknown; title?: string }>({
+    "acl.reviewStatus": "APPROVED", "acl.allowedProfiles": user.authorization!.profile,
+    "acl.classification": { $in: ["operational", "technical"] },
+  }, { projection: { acl: 1, title: 1 } }).limit(500).toArray();
+  const permitted = metadata.filter((document) => documentAllowed(user, document));
+  if (!permitted.length) return [];
   const attendanceTerms = isAttendanceDelayQuestion(query) ? ["trễ", "muộn", "tre", "muon"] : [];
   const attendanceFilter = attendanceTerms.length ? {
     $or: ["title", "content", "chunks", "chunks.text"].map((field) => ({
@@ -198,6 +220,10 @@ export async function approvedDocuments(user: AuthenticatedUser, query = "", onS
   // Only ACL-approved IDs are allowed into content retrieval. Recheck the ACL
   // from the content snapshot as well, in case it changed between the two reads.
   onStage?.("policy_candidate_read");
+  const subject = attendanceTerms.length ? undefined : normalizeText(query)
+    .match(/^(?:cho (?:tôi|minh|mình|em) hỏi |tra cứu |xem |tìm |có )?(?:quy định|quy chế|quy trình|hướng dẫn|tài liệu)\s+(.+)$/u)?.[1];
+  const titleMatches = subject ? matchingPolicyTitles(permitted, subject) : [];
+  const ids = (titleMatches.length ? titleMatches : permitted).map((document) => document._id);
   const readBatch = (batch: typeof ids) => policies.aggregate([
     { $match: { _id: { $in: batch }, ...attendanceFilter } },
     { $project: retrievalFields },
@@ -212,8 +238,9 @@ export async function approvedDocuments(user: AuthenticatedUser, query = "", onS
     candidates.push(...batches.flat());
   }
   // Filter BEFORE text scoring/projection/context/provider. Missing ACL never means public.
-  const queryTerms = attendanceTerms.length ? attendanceTerms : expand(query);
-  const phrase = normalizeText(query);
+  const queryTerms = attendanceTerms.length ? attendanceTerms
+    : subject ? expand(subject).filter((term) => !policyTitleStopwords.has(term)) : expand(query);
+  const phrase = subject ?? normalizeText(query);
   const allowed = candidates.filter((document) => documentAllowed(user, document));
   onStage?.("policy_ranking");
   const scored = allowed.flatMap((document: any) => {
