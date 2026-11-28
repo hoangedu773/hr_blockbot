@@ -52,7 +52,7 @@ try {
     $addToSet: { 'authorization.grants.1.scope.storeIds': String(f.stores[1]._id) },
   });
   const principals = {};
-  for (const profile of ['hr', 'sm', 'staff', 'staffB']) principals[profile] = await f.principal(profile);
+  for (const profile of ['hr', 'sm', 'staff', 'staffB', 'ptch']) principals[profile] = await f.principal(profile);
   const dist = path.join(root, 'apps/web/dist');
   web = http.createServer((request, response) => {
     const name = new URL(request.url, 'http://127.0.0.1').pathname;
@@ -69,7 +69,7 @@ try {
   const apiOrigin = 'http://127.0.0.1:' + api.address().port;
   browser = await chromium.launch({ headless: true });
   const pages = {};
-  for (const profile of ['hr', 'sm', 'staff', 'staffB']) {
+  for (const profile of ['hr', 'sm', 'staff', 'staffB', 'ptch']) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     contexts.push(context);
     await context.route('**/*', async route => {
@@ -97,7 +97,7 @@ try {
     await page.getByLabel('Kỳ đánh giá', { exact: true }).fill('2026-11');
     await settle(page);
   }
-  const { hr, sm, staff, staffB } = pages;
+  const { hr, sm, staff, staffB, ptch } = pages;
   const evaluations = mongoose.connection.collection('evaluations');
   const storeA = () => hr.getByRole('article', { name: 'KPI cửa hàng AUTHZ V1 store A', exact: true });
   await storeA().waitFor();
@@ -207,8 +207,55 @@ try {
   assert.equal(await hr.locator('.pf-store-card').count(), 1, 'Returned appeal remains counted and visible in the affected store');
   await hr.screenshot({ path: path.join(output, 'hr-store-overview.png'), fullPage: true });
   await sm.screenshot({ path: path.join(output, 'sm-employee-detail.png'), fullPage: true });
+  let accepted = (await E.listPerformanceEvaluations(principals.sm, '2026-11')).find(row => row.employeeId === principals.ptch.employeeId);
+  accepted = await E.mutatePerformanceEvaluation(principals.sm, accepted.id, 'manager-score', cmd(accepted.version, { criteriaScores: manualScores('PTCH', 85), reason: 'Chấm điểm có căn cứ trước khi nhân viên xác nhận.', evidenceRefs: ev }));
+  accepted = await E.mutatePerformanceEvaluation(principals.sm, accepted.id, 'finalize', cmd(accepted.version, { reason: 'Công bố điểm tạm cho nhân viên tự kiểm tra.', evidenceRefs: ev }));
+  await refresh(ptch);
+  assert.ok(await ptch.getByRole('button', { name: 'Kiến nghị xem xét lại', exact: true }).isVisible());
+  const beforeAcceptance = await E.getPerformanceEvaluation(principals.ptch, accepted.id);
+  await ptch.getByRole('button', { name: 'Đồng ý với kết quả', exact: true }).click();
+  const acceptanceDialog = ptch.locator('.pf-dialog[open]');
+  await acceptanceDialog.getByRole('button', { name: 'Xác nhận đồng ý', exact: true }).waitFor();
+  assert.equal(await acceptanceDialog.locator('input,textarea').count(), 0);
+  assert.match(await acceptanceDialog.innerText(), /85,00 \/ 100/);
+  assert.match(await acceptanceDialog.innerText(), /trước khi hết hạn kiến nghị/);
+  await acceptanceDialog.getByRole('button', { name: 'Đóng', exact: true }).click();
+  assert.equal((await E.getPerformanceEvaluation(principals.ptch, accepted.id)).version, beforeAcceptance.version, 'Opening/closing consent never confirms it');
+  await ptch.getByRole('button', { name: 'Đồng ý với kết quả', exact: true }).click();
+  const consentResponse = ptch.waitForResponse(response => response.url().endsWith('/' + accepted.id + '/accept-result'));
+  await ptch.locator('.pf-dialog[open]').getByRole('button', { name: 'Xác nhận đồng ý', exact: true }).click();
+  const consent = await consentResponse;
+  assert.equal(consent.status(), 200);
+  assert.deepEqual(Object.keys(consent.request().postDataJSON()).sort(), ['clientRequestId', 'expectedVersion']);
+  accepted = await consent.json();
+  assert.equal(accepted.evaluationStatus, 'PROVISIONAL');
+  assert.equal(accepted.resultAcceptance.employeeId, principals.ptch.employeeId);
+  assert.equal(accepted.resultAcceptance.scoreVersion, beforeAcceptance.finalScoreVersion);
+  await ptch.locator('.pf-dialog[open]').waitFor({ state: 'hidden' });
+  await settle(ptch);
+  assert.equal(await ptch.getByRole('button', { name: 'Đồng ý với kết quả', exact: true }).count(), 0);
+  assert.ok(await ptch.getByRole('button', { name: 'Kiến nghị xem xét lại', exact: true }).isVisible(), 'Consent does not hide the reconsideration path before finalization');
+  await refresh(sm);
+  const ptchCard = sm.getByRole('article', { name: 'Đánh giá Isolated V1 ptch', exact: true });
+  await ptchCard.getByText(/Nhân viên đã đồng ý với kết quả/).waitFor();
+  assert.equal(await ptchCard.getByRole('button', { name: 'Đồng ý với kết quả', exact: true }).count(), 0, 'Manager cannot consent for the employee');
+  await ptchCard.getByRole('button', { name: 'Chốt điểm chính thức', exact: true }).click();
+  assert.match(await sm.locator('.pf-dialog[open]').innerText(), /Nhân viên đã đồng ý với phiên bản điểm này/);
+  const finalResponse = sm.waitForResponse(response => response.url().endsWith('/' + accepted.id + '/finalize'));
+  await sm.locator('.pf-dialog[open]').getByRole('button', { name: 'Xác nhận chốt điểm', exact: true }).click();
+  const final = await finalResponse;
+  assert.equal(final.status(), 200);
+  const finalized = await final.json();
+  assert.equal(finalized.evaluationStatus, 'FINAL');
+  assert.equal(finalized.finalScore, 85);
+  assert.deepEqual(finalized.criteriaScores, beforeAcceptance.criteriaScores);
+  assert.ok(Date.parse(finalized.finalizedAt) < Date.parse(finalized.reconsiderationDeadlineAt), 'Employee consent permits an otherwise valid early finalization');
+  await sm.locator('.pf-dialog[open]').waitFor({ state: 'hidden' });
+  await settle(sm);
+  await refresh(ptch);
+  assert.equal(await ptch.getByRole('button', { name: 'Đồng ý với kết quả', exact: true }).count(), 0);
   assert.deepEqual(errors, []);
-  console.log('PASS: store-first overview, default all stores, read-only preview, policy-based opening, partial failure/resume without duplicates, scoped drill-down, staff self view, anti self-approval, and independent appeal reachability.');
+  console.log('PASS: store overview/opening, scoped evaluation/appeals, confirmation-only publication, employee result consent, and authorized early finalization with unchanged scoring.');
 } finally {
   await Promise.all(contexts.map(context => context.close()));
   await browser?.close();
