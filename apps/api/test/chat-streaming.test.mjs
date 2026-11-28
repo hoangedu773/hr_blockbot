@@ -164,6 +164,50 @@ test('standalone greetings complete without calling the upstream AI service', as
   assert.equal(upstreamCalls, 0);
 });
 
+test('self identity questions read and record only the signed-in profile', async () => {
+  const response = await callPost('staff', '/chat/stream', { message: 'Tôi là ai?', clientMessageId: randomUUID() });
+  const events = await collectSseEvents(response);
+  assert.equal(response.status, 200);
+  assert.deepEqual(events.map(({ event }) => event), ['accepted', 'done']);
+  const { turn } = events[1].data;
+  assert.equal(turn.status, 'COMPLETED');
+  assert.match(turn.reply, /Isolated V1 staff\./);
+  assert.doesNotMatch(turn.reply, /NEVER_SEND_BANK|fixture-contact|Isolated V1 sm/);
+  assert.deepEqual(turn.citations, []);
+  const saved = await Turn.findById(`${events[1].data.conversationId}:${turn.id}`).lean();
+  assert.equal(saved.evidence.profileReads.length, 1);
+  assert.deepEqual(saved.evidence.documents, []);
+
+  const jsonResponse = await callPost('staff', '/chat', { message: 'Tôi là ai bạn có thể giúp tôi điều gì' });
+  const json = await jsonResponse.json();
+  assert.equal(jsonResponse.status, 200);
+  assert.match(json.reply, /Isolated V1 staff\./);
+  assert.match(json.reply, /quy chế nội bộ, lịch ca, công việc và KPI/);
+  assert.equal(json.decisionSource, 'self-profile');
+  assert.equal(upstreamCalls, 0);
+});
+
+test('clear outside topics get a scope reply while mixed work questions continue through the gateway', async () => {
+  for (const message of ['Bạn biết HTML là gì k?', 'Dự báo thời tiết Đà Lạt hôm nay']) {
+    const response = await callPost('staff', '/chat/stream', { message, clientMessageId: randomUUID() });
+    const events = await collectSseEvents(response);
+    assert.equal(response.status, 200);
+    assert.deepEqual(events.map(({ event }) => event), ['accepted', 'done']);
+    assert.match(events[1].data.turn.reply, /ngoài phạm vi hỗ trợ/);
+    assert.deepEqual(events[1].data.turn.citations, []);
+  }
+  const jsonResponse = await callPost('staff', '/chat', { message: 'Dạy tôi HTML' });
+  assert.equal((await jsonResponse.json()).decisionSource, 'workspace-scope-rule');
+  assert.equal(upstreamCalls, 0);
+
+  for (const message of ['Thời tiết xấu thì xin đổi ca thế nào?', 'Tôi là ai và cho xem lịch làm của tôi']) {
+    const response = await callPost('staff', '/chat', { message });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).decisionSource, 'isolated-provider');
+  }
+  assert.equal(upstreamCalls, 2);
+});
+
 test('policy lookup returns only the completed authorized excerpt if the provider times out mid-answer', async () => {
   upstreamHandler = async (req, res) => {
     for await (const _chunk of req) { /* wait for the request body */ }

@@ -16,7 +16,7 @@ import { z } from "zod";
 import type { AuthenticatedUser } from "../middlewares/auth.middleware.js";
 import { getJwtSecret } from "./auth.service.js";
 import { resolvePrincipal } from "./principal.service.js";
-import { requireCapability, employeeScopeQuery, allowedStoreIds } from "./authorization-scope.service.js";
+import { AuthorizationDeniedError, requireCapability, employeeScopeQuery, allowedStoreIds } from "./authorization-scope.service.js";
 import { projectReadScope, visibleProject, WorkflowError, assertProjectWrite, assertExecutionAllowed, objectId } from "./project-workflow.service.js";
 import { withCrmWriter } from "./crm-writer.service.js";
 import { ProjectModel } from "../models/Project.js";
@@ -1165,15 +1165,45 @@ async function replyWithOwnPerformance(authorization: Awaited<ReturnType<typeof 
   return { reply, citations: [], attachments: [], proposedAction: null, abstain: false };
 }
 
-function replyToGreeting(message: string): ChatResult | undefined {
-  const greeting = message.normalize("NFD").toLocaleLowerCase("vi").replace(/\p{M}/gu, "")
-    .replace(/[\p{P}\p{S}]+/gu, " ").replace(/\s+/g, " ").trim();
-  if (!/^(?:(?:da )?(?:xin )?chao(?: buoi (?:sang|trua|chieu|toi))?(?: (?:ban|bot|guta(?: ai)?|guta workspace|tro ly|anh|chi|em|ca nha))?(?: (?:oi|nhe|nha|a))?|(?:hi|hello|hey)(?: (?:ban|bot|guta(?: ai)?))?)$/.test(greeting)) return undefined;
+const workspaceHelp = "Mình hỗ trợ tra cứu hồ sơ cá nhân, quy chế nội bộ, lịch ca, công việc và KPI trên Guta Workspace.";
 
-  return {
-    reply: "Chào bạn! Mình là Guta AI. Bạn muốn tra cứu quy chế, lịch ca, công việc hay KPI?",
-    citations: [], attachments: [], proposedAction: null, abstain: false, decisionSource: "greeting-rule",
-  };
+function simpleChatReply(reply: string, decisionSource: string, abstain = false): ChatResult {
+  return { reply, citations: [], attachments: [], proposedAction: null, abstain, decisionSource };
+}
+
+async function replyToSimpleChat(authorization: Awaited<ReturnType<typeof beginAuthorizedChat>>, message: string): Promise<ChatResult | undefined> {
+  const text = message.normalize("NFD").toLocaleLowerCase("vi").replace(/\p{M}/gu, "").replace(/đ/g, "d")
+    .replace(/[\p{P}\p{S}]+/gu, " ").replace(/\s+/g, " ").trim();
+  if (/^(?:(?:da )?(?:xin )?chao(?: buoi (?:sang|trua|chieu|toi))?(?: (?:ban|bot|guta(?: ai)?|guta workspace|tro ly|anh|chi|em|ca nha))?(?: (?:oi|nhe|nha|a))?|(?:hi|hello|hey)(?: (?:ban|bot|guta(?: ai)?))?)$/.test(text)) {
+    return simpleChatReply("Chào bạn! Mình là Guta AI. Bạn muốn tra cứu quy chế, lịch ca, công việc hay KPI?", "greeting-rule");
+  }
+
+  const selfQuestion = text.match(/^(?:(?:toi|minh|em) (?:la ai|ten gi)|ten (?:cua )?(?:toi|minh|em) la gi)(?: trong he thong)?(?: (?:va )?((?:ban )?(?:co the )?(?:giup|ho tro) (?:toi|minh|em) (?:dieu gi|gi|nhung gi)))?$/);
+  if (selfQuestion) {
+    let profile: { fullName?: string; jobTitle?: string | null; unavailable?: boolean };
+    try {
+      const { result } = await executeGatewayTool(authorization.delegationToken, {
+        requestId: authorization.requestId, tool: "get_my_profile", args: {},
+      });
+      profile = result as typeof profile;
+    } catch (error) {
+      if (!(error instanceof AuthorizationDeniedError) || error.code !== "RBAC_DENIED") throw error;
+      return simpleChatReply("Tài khoản của bạn chưa có quyền xem hồ sơ cá nhân.", "self-profile", true);
+    }
+    if (!profile.fullName || profile.unavailable) {
+      return simpleChatReply("Hệ thống chưa có họ tên trong hồ sơ liên kết với tài khoản của bạn.", "self-profile", true);
+    }
+    const title = profile.jobTitle ? ` Chức danh của bạn là ${profile.jobTitle}.` : "";
+    const help = selfQuestion[1] ? `\n\n${workspaceHelp}` : "";
+    return simpleChatReply(`Theo hồ sơ đang đăng nhập, bạn là ${profile.fullName}.${title}${help}`, "self-profile");
+  }
+
+  const workContext = /\b(?:guta|crm|nhan su|nhan vien|ho so|quy che|noi quy|quy dinh|quy trinh|tai lieu|lich ca|lich lam|ca truc|doi ca|cham cong|nghi phep|di tre|di muon|cong viec|nhiem vu|cua hang|doanh thu|kpi|tien ket|ket tien|uy quyen)\b/;
+  const outsideTopic = /\b(?:html|css|javascript|python|lap trinh|thoi tiet|ty so bong da|lich thi dau|ke chuyen cuoi|viet tho|giai bai tap|giai toan|gia bitcoin|du lich|goi y phim)\b/;
+  if (outsideTopic.test(text) && !workContext.test(text)) {
+    return simpleChatReply(`Câu hỏi này nằm ngoài phạm vi hỗ trợ. ${workspaceHelp}`, "workspace-scope-rule", true);
+  }
+  return undefined;
 }
 
 async function replyWithAttendancePolicy(authorization: Awaited<ReturnType<typeof beginAuthorizedChat>>, query: string): Promise<ChatResult> {
@@ -1406,7 +1436,7 @@ export async function authorizedChat(user: AuthenticatedUser, message: string, c
   const performancePeriod = ownPerformancePeriod(message);
   const authorization = await beginAuthorizedChat(user, period ?? undefined);
   try {
-    let result: ChatResult = replyToGreeting(message) ?? (period === null
+    let result: ChatResult = await replyToSimpleChat(authorization, message) ?? (period === null
       ? { reply: "Bạn muốn xem trước kỳ nào? Hãy ghi rõ tháng, ví dụ 11/2026.", citations: [], attachments: [], proposedAction: null, abstain: false }
       : performancePeriod ? await replyWithOwnPerformance(authorization, performancePeriod)
         : isAttendanceDelayQuestion(message) ? await replyWithAttendancePolicy(authorization, message)
@@ -1535,9 +1565,9 @@ export async function authorizedChatStream(
 
   try {
     let result: ChatResult;
-    const greeting = replyToGreeting(message);
-    if (greeting) {
-      result = greeting;
+    const simpleReply = await replyToSimpleChat(authorization, message);
+    if (simpleReply) {
+      result = simpleReply;
     } else if (period === null) {
       result = { reply: "Bạn muốn xem trước kỳ nào? Hãy ghi rõ tháng, ví dụ 11/2026.", citations: [], attachments: [], proposedAction: null, abstain: false };
     } else if (performancePeriod) {
