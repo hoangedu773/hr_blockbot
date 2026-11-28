@@ -52,6 +52,33 @@ class PerformanceTests(unittest.TestCase):
         terms[-1]["included"] = False
         self.assertIn("89.29", explain_kpi(ExplainKpiRequest(status="FINAL", terms=terms))["summary"])
 
+    def test_summary_keeps_typed_advice_and_sends_only_alias_data(self):
+        import json
+        request = SummarizeEvaluationRequest(status="PROVISIONAL", criteria=[{"alias":"c0","score":88,"evidenceCount":1,"notApplicable":False}], tasks=[], providerConfig={"providers":[]})
+        captured = []
+        def complete(messages, options):
+            captured.extend(messages)
+            return SimpleNamespace(text=json.dumps({"summary":"Có bằng chứng cho c0.","missingEvidence":[],"suggestedComments":["Đối chiếu căn cứ đã lưu."],"anomalies":[]}), model="configured-model")
+        with patch("app.performance_kpi.provider_cache.get", return_value=SimpleNamespace(complete=complete)):
+            result = summarize_evaluation(request)
+        self.assertFalse(result["degraded"])
+        self.assertEqual(result["model"], "configured-model")
+        self.assertEqual(result["missingEvidence"], [])
+        self.assertIn('"missingEvidence":[]', captured[0].content)
+        self.assertIn('"suggestedComments":[]', captured[0].content)
+        self.assertEqual(json.loads(captured[1].content), request.model_dump(exclude={"providerConfig"}))
+        self.assertNotIn("finalScore", result)
+
+    def test_malformed_advice_still_falls_back_without_coercing_strings(self):
+        request = SummarizeEvaluationRequest(status="PROVISIONAL", criteria=[{"alias":"c0","score":90,"evidenceCount":0,"notApplicable":False}], tasks=[], providerConfig={"providers":[]})
+        chain = SimpleNamespace(complete=lambda *args: SimpleNamespace(text='{"summary":"x","missingEvidence":"c0","suggestedComments":"Kiểm tra","anomalies":[]}',model="invalid"))
+        with patch("app.performance_kpi.provider_cache.get", return_value=chain):
+            result = summarize_evaluation(request)
+        self.assertTrue(result["degraded"])
+        self.assertEqual(result["model"], "evidence-summary-v2")
+        self.assertEqual(result["missingEvidence"], ["c0"])
+        self.assertNotIn("finalScore", result)
+
     def test_service_auth_and_strict_endpoints(self):
         with patch.dict(os.environ, {"AI_SERVICE_API_KEY": "owned-performance-fixture-key"}):
             client = TestClient(app)

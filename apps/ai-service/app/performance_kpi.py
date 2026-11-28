@@ -150,6 +150,19 @@ def suggest_structure(request: SuggestTaskStructureRequest) -> dict:
         return fallback
 
 
+SUMMARY_SYSTEM = (
+    "Chỉ tóm tắt dữ liệu alias được cung cấp. Trả duy nhất một JSON theo đúng mẫu: "
+    '{"summary":"Tóm tắt tiếng Việt", "missingEvidence":[], "suggestedComments":[], "anomalies":[]}. '
+    "missingEvidence và suggestedComments bắt buộc là mảng chuỗi, không phải chuỗi hay null; "
+    "khi không có nội dung dùng []. anomalies bắt buộc là mảng; mỗi mục có code (chuỗi), "
+    "taskAlias (alias t0, t1... hoặc null), severity (low, medium hoặc high). "
+    "Chỉ dẫn đúng alias c0, c1... hoặc t0, t1... trong dữ liệu đã cho. "
+    "Tiêu chí notApplicable=true không phải thiếu bằng chứng. "
+    "Không trả điểm cuối, không sửa điểm rubric, không quyết loại nhiệm vụ, "
+    "không kết luận gian lận; chỉ gắn cờ để HR xem xét."
+)
+
+
 def summarize_evaluation(request: SummarizeEvaluationRequest) -> dict:
     missing = [c.alias for c in request.criteria if c.score is not None and not c.evidenceCount]
     anomalies = [{"code": "HIGH_SCORE_NO_EVIDENCE", "taskAlias": t.alias, "severity": "medium"} for t in request.tasks if t.score is not None and t.score >= 80 and not t.evidenceCount]
@@ -158,7 +171,7 @@ def summarize_evaluation(request: SummarizeEvaluationRequest) -> dict:
         chain = provider_cache.get(request.providerConfig) if request.providerConfig else None
         if not chain:
             return fallback
-        result = chain.complete([ChatMessage("system", "Chỉ tóm tắt dữ liệu alias được cung cấp. JSON summary,missingEvidence,suggestedComments,anomalies (code,taskAlias,severity low|medium|high). Không trả điểm cuối, không sửa điểm rubric, không quyết loại nhiệm vụ, không kết luận gian lận; chỉ gắn cờ để HR xem xét."), ChatMessage("user", json.dumps(request.model_dump(exclude={"providerConfig"}), ensure_ascii=False))], CompletionOptions(temperature=0, max_tokens=1200))
+        result = chain.complete([ChatMessage("system", SUMMARY_SYSTEM), ChatMessage("user", json.dumps(request.model_dump(exclude={"providerConfig"}), ensure_ascii=False))], CompletionOptions(temperature=0, max_tokens=1200))
         body = _parse_json(result.text)
         body.update(model=(result.model or "configured-llm")[:120], degraded=False)
         return SummarizeEvaluationResponse.model_validate(body).model_dump()
