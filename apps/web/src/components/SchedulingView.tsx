@@ -4,6 +4,7 @@ import { ShiftDefinitionInputSchema } from '@hr-blockbot/contracts';
 import { requestJson } from '../services/api';
 import { fetchNotifications, markNotificationRead } from '../services/api';
 import { ScheduleRegistrationPanel } from './ScheduleRegistrationPanel';
+import { PersonalScheduleCalendar } from './PersonalScheduleCalendar';
 import { CrmDialog } from './ui/CrmDialog';
 import '../styles/scheduling.css';
 
@@ -127,7 +128,6 @@ export function SchedulingView() {
     </div>
     {message && <p role="status">{message}</p>}{error && <p role="alert" className="banner banner--error">{error}</p>}
     <details className="schedule-request"><summary>Thông báo lịch làm · {unreadNotices} chưa đọc</summary><p>Thông báo được lưu trong hệ thống; tự tải lại mỗi 30 giây khi đang mở trang.</p>{noticeError && <p role="status">{noticeError}</p>}{!notices.length && <p>Chưa có thông báo lịch trong danh sách gần đây.</p>}{notices.map(n => <article key={n.id}><h3>{n.title}</h3><p>{n.body}</p><p>{new Date(n.createdAt).toLocaleString('vi-VN')}</p>{!n.readAt && <button className="btn" onClick={() => void markNotificationRead(n.id).then(() => { setNotices(old => old.map(item => item.id === n.id ? { ...item, readAt: new Date().toISOString() } : item)); setUnreadNotices(old => Math.max(0, old - 1)); }).catch(() => setNoticeError('Chưa đánh dấu được thông báo.'))}>Đánh dấu đã đọc</button>}</article>)}{notices.length >= 50 && <button className="btn" onClick={() => void fetchNotifications(50, 'schedule', notices[notices.length - 1]?.createdAt).then(data => setNotices(old => [...old, ...data.items.filter(n => !old.some(item => item.id === n.id))])).catch(() => setNoticeError('Chưa tải được thông báo cũ.'))}>Xem thông báo cũ hơn</button>}</details>
-    {tab === 'mine' && access.canReadSelf && <ScheduleRegistrationPanel key={'self:' + weekStart} days={days} today={today()} hours={hours} blocked={busy} canRequest={access.canRequest} onChanged={load} />}
     {tab === 'week' && selectedStore?.canRead && <ScheduleRegistrationPanel key={storeId + ':' + weekStart} storeId={storeId} days={days} today={today()} hours={hours} blocked={dirty || busy} onChanged={load} />}
     {loading ? <p role="status">Đang tải lịch…</p> : tab === 'shifts' ? <>
       <div className="crm-work-heading"><div><h3>Danh mục ca của cửa hàng</h3><p>Cấu hình giờ thực tế. Ca gãy dùng nhiều khoảng giờ; ca qua đêm chọn ngày hôm sau.</p></div>{selectedStore?.canConfigure && <button className="btn btn--primary" onClick={() => { setShiftForm({ code: '', name: '', active: true, intervals: [{ startMinute: 0, endMinute: 0 }], version: 0 }); setError(''); }}>Thêm mã ca</button>}</div>
@@ -153,9 +153,8 @@ export function SchedulingView() {
         <details><summary>Lịch sử thay đổi</summary><ol className="crm-work-history">{week.history.slice().reverse().map((e, i) => <li key={i}>{new Date(e.at).toLocaleString('vi-VN')} · {e.action} · {e.reason}</li>)}</ol></details>
       </>}
     </> : <>
-      <h3>Lịch của tôi · {weekStart}–{dayPlus(weekStart, 6)}</h3><p>Chỉ hiển thị ca đã công bố. Ô trống nghĩa là chưa có ca được công bố trong hệ thống.</p>
-      {!mine?.assignments.length && <div className="empty"><h3>Chưa có ca đã công bố trong tuần này</h3><p>Liên hệ quản lý cửa hàng nếu bạn đang chờ lịch.</p></div>}
-      <div className="schedule-personal">{mine?.assignments.map((a) => <article key={a.weekId + a.id} className="schedule-request"><div><strong>{a.date} · {a.shiftCode} · {a.shiftName}</strong><p>{hours(a)}</p><p>{a.storeName}</p>{sourceLabel(a) && <p className="schedule-source-notice">{sourceLabel(a)}</p>}</div>{access.canRequest && future(a) && <button className="btn" disabled={busy || mine.requests.some((r) => pending(r) && (r.source.id === a.id || r.target?.id === a.id))} onClick={() => void openRequest(a)}>Xin đổi / nhận ca thay</button>}</article>)}</div>
+      <PersonalScheduleCalendar days={days} currentDate={today()} schedule={mine} canRequest={access.canRequest} busy={busy} hours={hours} future={future} onRequest={a => void openRequest(a)} />
+      {access.canReadSelf && <ScheduleRegistrationPanel key={'self:' + weekStart} days={days} today={today()} hours={hours} blocked={busy} canRequest={access.canRequest} onChanged={load} />}
       <h3>Yêu cầu tôi tham gia</h3>{!mine?.requests.length && <p>Chưa có yêu cầu đổi ca.</p>}{mine?.requests.map((r) => renderRequest(r, r.weekId, r.weekVersion))}
       <details><summary>Lịch nhập cũ của tôi trong tuần đã chọn</summary><p>Lịch nguồn chưa được đối chiếu cửa hàng và giờ ca. Giữ nguyên mã gốc để tra cứu; phần này không được dùng để đổi ca hoặc coi là lịch đã công bố mới.</p>{!mine?.legacyEntries?.length ? <p>Không có lịch nguồn của bạn trong khoảng ngày này.</p> : <ul className="crm-work-history">{mine.legacyEntries.map((r) => <li key={r.id}>{r.date} · Mã ca {r.shiftCode} · {r.sourceType === 'registered' ? 'Đăng ký từ nguồn' : r.sourceType === 'actual' ? 'Ghi nhận từ nguồn' : 'Loại lịch nguồn chưa xác định'}</li>)}</ul>}{mine?.legacyTruncated && <p>Chỉ hiển thị 500 dòng đầu. Chọn khoảng thời gian ngắn hơn để đối chiếu.</p>}</details>
     </>}

@@ -1,4 +1,42 @@
 .schedule-workspace { gap: 1.2rem; min-width: 0; }
+.schedule-personal-section { min-width: 0; }
+.schedule-personal-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.schedule-personal-heading h3 { margin: 0 0 6px; font-size: 22px; font-weight: 600; }
+.schedule-personal-heading p { margin: 0; font-size: 13px; line-height: 1.6; }
+.schedule-personal-heading .schedule-personal-store { margin-top: 8px; }
+.schedule-personal-summary { display: flex; align-items: baseline; gap: 8px; color: var(--text-secondary); }
+.schedule-personal-summary strong { color: var(--text-primary); font-size: 20px; font-variant-numeric: tabular-nums; }
+.schedule-personal-summary span { margin-inline: 4px; }
+.schedule-personal-note { color: var(--text-secondary); font-size: 12px; margin: 12px 0; }
+.schedule-personal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; min-width: 0; }
+.schedule-personal-day { min-width: 0; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--surface-card); overflow: hidden; }
+.schedule-personal-day--today { border-color: var(--accent-solid); }
+.schedule-personal-date { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px 12px; border-bottom: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-secondary); }
+.schedule-personal-date time { flex-basis: 100%; font-size: 20px; line-height: 1.2; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+.schedule-personal-date small { color: var(--accent-solid); font-size: 11px; }
+.schedule-personal-day--today .schedule-personal-date { background: color-mix(in srgb, var(--accent-solid) 8%, transparent); }
+.schedule-personal-slots { display: grid; align-content: start; gap: 10px; padding: 10px; min-height: 160px; }
+.schedule-personal-slot { --shift-color: #237fbc; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 12px 10px; border-left: 3px solid var(--shift-color); border-radius: 8px; background: color-mix(in srgb, var(--shift-color) 10%, var(--surface-card)); }
+.schedule-personal-slot--afternoon { --shift-color: #a66e21; }
+.schedule-personal-slot--evening { --shift-color: #8e6ad7; }
+.schedule-personal-code { padding: 2px 7px; background: var(--surface-card); border: 1px solid var(--border-subtle); border-radius: 5px; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.schedule-personal-hours { font-size: 14px; line-height: 1.6; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.schedule-personal-slot p { margin: 0; font-size: 12px; line-height: 1.6; }
+.schedule-personal-store { color: var(--text-secondary); overflow-wrap: anywhere; }
+.schedule-personal-slot small, .schedule-personal-pending { font-size: 11px; color: var(--text-secondary); }
+.schedule-personal-slot .schedule-personal-change { margin-top: 4px; min-height: 36px; width: 100%; padding: 7px; font-size: 11px; line-height: 1.5; white-space: normal; }
+.schedule-personal-empty { margin: 4px 0; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
+@media (min-width: 701px) and (max-width: 1200px) {
+  .schedule-personal { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .schedule-personal { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .schedule-personal-day { display: grid; grid-template-columns: 82px minmax(0, 1fr); }
+  .schedule-personal-date { align-content: start; justify-content: center; padding: 16px 8px; border-bottom: 0; border-right: 1px solid var(--border-subtle); text-align: center; }
+  .schedule-personal-date time { font-size: 18px; }
+  .schedule-personal-slots { min-height: 76px; }
+  .schedule-personal-slot .schedule-personal-change { min-height: 44px; }
+}
 .schedule-grid-scroll { overflow-x: auto; max-width: 100%; min-width: 0; border: 1px solid var(--border-subtle); border-radius: 12px; }
 .schedule-grid { width: 100%; min-width: 1000px; border-collapse: collapse; font-size: 12px; }
 .schedule-grid th, .schedule-grid td { padding: 10px; border-bottom: 1px solid var(--border-subtle); border-right: 1px solid var(--border-subtle); text-align: left; vertical-align: top; }

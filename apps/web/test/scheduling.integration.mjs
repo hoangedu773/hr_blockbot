@@ -124,7 +124,7 @@ try {
   board = await OperationalWeekModel.findOne({ weekStart }).lean(); verifySchedule(board); assert.equal(board.requests[0].status, 'APPROVED');
   assert.equal(board.published.find((a) => a.shiftCode === 'SYNTH-NIGHT').employeeId, String(fixture.actors.staff.employee._id));
   await employee.getByRole('button', { name: 'Tải lại lịch', exact: true }).click();
-  await employee.locator('.schedule-personal').getByText(/SYNTH-NIGHT/).waitFor();
+  await employee.locator('.schedule-personal-code').getByText('SYNTH-NIGHT', { exact: true }).waitFor();
   assert.doesNotMatch(await employee.locator('.schedule-personal').innerText(), /SYNTH-A/);
   // Second route: no receiver yet -> independent manager selects -> recipient declines -> reselect -> consent.
   await employee.getByRole('button', { name: 'Xin đổi / nhận ca thay', exact: true }).click();
