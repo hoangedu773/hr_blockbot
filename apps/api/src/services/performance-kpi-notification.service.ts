@@ -8,13 +8,82 @@ import { performanceNotificationContent } from './performance-notification-conte
 import { performanceEnabled,pid,scopedRead,pdto } from './performance-kpi-common.service.js';
 import { canReadTask } from './task-instance.service.js';
 const eventType=(action:string):C.NotificationType|null=>({TASK_ASSIGN:'task_assigned',TASK_ACCEPT:'task_accepted',TASK_REFUSE:'task_refused',TASK_SUBMIT:'task_submitted',TASK_EVALUATE:'task_evaluated',TASK_HANDOVER:'task_handover',EVALUATION_OPENED:'performance_kpi_opened','EVALUATION_MANAGER-SCORE':'performance_kpi_score_ready',EVALUATION_FINALIZE:'performance_kpi_finalized',EVALUATION_RECONSIDERATION:'performance_kpi_reconsideration_requested','EVALUATION_RECONSIDERATION-RESPONSE':'performance_kpi_reconsideration_responded',EVALUATION_APPEAL:'performance_kpi_appeal_requested','EVALUATION_APPEAL-DECISION':'performance_kpi_appeal_decided',EVALUATION_CORRECT:'performance_kpi_corrected'} as Record<string,C.NotificationType>)[action]??null;
-async function queue(row:any,type:C.NotificationType,key:string){const task=!!row.templateSnapshot,employees=task?[row.assigneeEmployeeId,row.assignerEmployeeId,...row.responsibilitySegments.map((s:any)=>s.employeeId)]:[row.employeeId,row.evaluatorEmployeeId,row.appeal?.reviewerEmployeeId];if(type==='performance_kpi_appeal_requested'||type==='task_refused'){const reviewers=await mongoose.connection.collection('users').find({status:'active','authorization.profile':{$in:['am','hr']},employeeId:{$ne:null}},{projection:{employeeId:1}}).limit(501).toArray();if(reviewers.length>500)throw Error('Review recipient limit');employees.push(...reviewers.map(r=>String(r.employeeId)));}await mongoose.connection.collection<any>('performance_kpi_events').updateOne({_id:pid(key)},{$setOnInsert:{type,entityKind:task?'task':'performance_kpi',entityId:row.id,dedupeKey:key,employeeIds:[...new Set(employees.filter(Boolean))],at:new Date(),delivered:[],completedAt:null}},{upsert:true});}
+function noticeEvent(row: any, type: C.NotificationType, key: string) {
+  const task = !!row.templateSnapshot;
+  const employees = task
+    ? [row.assigneeEmployeeId, row.assignerEmployeeId, ...row.responsibilitySegments.map((s: any) => s.employeeId)]
+    : [row.employeeId, row.evaluatorEmployeeId, row.appeal?.reviewerEmployeeId];
+  return {
+    _id: pid(key), type, entityKind: task ? 'task' : 'performance_kpi',
+    entityId: row.id, dedupeKey: key, employeeIds: [...new Set(employees.filter(Boolean))],
+    includeReviewers: type === 'performance_kpi_appeal_requested' || type === 'task_refused',
+    at: new Date(), delivered: [], completedAt: null,
+  };
+}
+
+async function queue(row: any, type: C.NotificationType, key: string) {
+  const event = noticeEvent(row, type, key);
+  await mongoose.connection.collection<any>('performance_kpi_events').updateOne(
+    { _id: event._id }, { $setOnInsert: event }, { upsert: true });
+}
+
+// A request persists only the latest event of each returned record. Older source
+// history remains durable and is reconciled by the scheduled flush below.
+export async function enqueuePerformanceNotices(result: any): Promise<string[]> {
+  if (!performanceEnabled()) return [];
+  const records = result?.templateSnapshot || result?.frameworkVersion ? [result] : result?.evaluations ?? [];
+  const events = records.flatMap((row: any) => {
+    const history = row.history?.at(-1);
+    const type = history && eventType(history.action);
+    return type ? [noticeEvent(row, type, type + ':' + row.id + ':' + history.version)] : [];
+  });
+  if (!events.length) return [];
+  await mongoose.connection.collection<any>('performance_kpi_events').bulkWrite(events.map((event: any) => ({
+    updateOne: { filter: { _id: event._id }, update: { $setOnInsert: event }, upsert: true },
+  })), { ordered: false });
+  return events.map((event: any) => event._id);
+}
+
+const pendingDelivery = new Set<string>();
+let deliveryScheduled = false;
+
+export function schedulePerformanceNoticeDelivery(eventIds: string[]) {
+  for (const id of eventIds) pendingDelivery.add(id);
+  if (deliveryScheduled || !pendingDelivery.size) return;
+  deliveryScheduled = true;
+  setImmediate(() => {
+    void deliverRequestedNotices().catch(() => {
+      console.error('[PerformanceKpi] notice delivery deferred');
+    }).finally(() => {
+      deliveryScheduled = false;
+      if (pendingDelivery.size) schedulePerformanceNoticeDelivery([]);
+    });
+  });
+}
+
+async function deliverRequestedNotices() {
+  const ids = [...pendingDelivery].slice(0, 50);
+  for (const id of ids) pendingDelivery.delete(id);
+  const events = await mongoose.connection.collection<any>('performance_kpi_events')
+    .find({ _id: { $in: ids }, completedAt: null }).limit(50).toArray();
+  for (const event of events) await deliver(event);
+}
+
 async function deliver(event: any) {
   const content = performanceNotificationContent(event.type, event.dedupeKey);
+  const employeeIds = new Set<string>(event.employeeIds);
+  if (event.includeReviewers) {
+    const reviewers = await mongoose.connection.collection('users').find({
+      status: 'active', 'authorization.profile': { $in: ['am', 'hr'] }, employeeId: { $ne: null },
+    }, { projection: { employeeId: 1 } }).limit(501).toArray();
+    if (reviewers.length > 500) throw Error('Review recipient limit');
+    for (const reviewer of reviewers) employeeIds.add(String(reviewer.employeeId));
+  }
   const rows = await mongoose.connection.collection('users').find({
-    employeeId: { $in: event.employeeIds.map((id: string) => new mongoose.Types.ObjectId(id)) },
+    employeeId: { $in: [...employeeIds].map(id => new mongoose.Types.ObjectId(id)) },
     status: 'active',
-  }).limit(100).toArray();
+  }).limit(1001).toArray();
+  if (rows.length > 1000) throw Error('Notification recipient limit');
   for (const r of rows) {
     if (event.delivered.includes(String(r._id))) continue;
     try {

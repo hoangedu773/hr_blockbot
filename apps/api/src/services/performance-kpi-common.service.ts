@@ -15,7 +15,15 @@ export const profile=(u:User)=>u.authorization?.profile??'';
 export const toRow=(v:any)=>{const {id,...body}=v;return {_id:id,...body};};
 export function pdto(schema:any,r:any):any{if(!r)return null;const {_id,...body}=r.toObject?r.toObject():r;return schema.parse({id:String(_id),...body});}
 export async function pfresh(user:User){if(!performanceEnabled())pfail('DISABLED','KPI hiệu suất chưa được bật.',503);const u=await resolvePrincipal({sub:user.userId,role:user.role,securityVersion:user.securityVersion});if(!['hr','am','sm','ptch','staff'].includes(profile(u)))pfail('RBAC_DENIED','Bạn chưa có quyền sử dụng KPI hiệu suất.',403);await ensurePerformanceKpiStorage();return u;}
-export async function pwrite<T>(u:User,fn:(user:User)=>Promise<T>){const result=await withCrmWriter(async()=>fn(await pfresh(u)));try{const {flushPerformanceNotices}=await import('./performance-kpi-notification.service.js');await flushPerformanceNotices(result);}catch{console.error('[PerformanceKpi] notice delivery deferred');}return result;}
+export async function pwrite<T>(u: User, fn: (user: User) => Promise<T>) {
+ const result = await withCrmWriter(async () => fn(await pfresh(u)));
+ const { enqueuePerformanceNotices, schedulePerformanceNoticeDelivery } = await import('./performance-kpi-notification.service.js');
+ // Persist the outbox before returning. Recipient authorization and delivery run
+ // independently, so a slow channel or an old backlog cannot hold this response.
+ const eventIds = await enqueuePerformanceNotices(result);
+ schedulePerformanceNoticeDelivery(eventIds);
+ return result;
+}
 export function policyAuthority(u:User){if(profile(u)!=='hr')pfail('RBAC_DENIED','Chỉ HR được công bố chính sách.',403);requireCapability(u,'performance_kpi.policy_manage');}
 export function ownAuthority(u:User,employeeId:string,cap:C.AuthorizationCapability='performance_kpi.read_self'){if(u.employeeId!==employeeId)pfail('RBAC_DENIED','Chỉ được thực hiện cho hồ sơ của mình.',403);requireCapability(u,cap,{employeeId});}
 export async function employeeRole(employeeId:string){const rows=await mongoose.connection.collection('users').find({employeeId:new mongoose.Types.ObjectId(employeeId),status:'active'}).limit(2).toArray();if(rows.length!==1||!['staff','ptch','sm'].includes(rows[0]?.authorization?.profile))pfail('RESPONSIBILITY_CONFLICT','Chưa xác định được vai trò KPI của nhân viên.');return String(rows[0].authorization.profile).toUpperCase() as 'STAFF'|'PTCH'|'SM';}
