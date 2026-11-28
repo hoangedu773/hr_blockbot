@@ -185,7 +185,7 @@ const policyTitleStopwords = new Set(["về", "của", "và", "theo", "hiện", 
 
 export function policyLookupSubject(query: string): string | undefined {
   return normalizeText(query)
-    .match(/^(?:cho (?:tôi|minh|mình|em) hỏi |tra cứu |xem |tìm |có )?(?:quy định|quy chế|quy trình|hướng dẫn|tài liệu)\s+(.+)$/u)?.[1];
+    .match(/^(?:(?:(?:xin )?chào(?: bạn| bot| guta ai)?|hi|hello) )?(?:cho (?:tôi|minh|mình|em) hỏi |tra cứu |xem |tìm |có )?(?:quy định|quy chế|quy trình|hướng dẫn|tài liệu)\s+(.+)$/u)?.[1];
 }
 
 export function policyReplyExcerpt(text: string, subject: string): string {

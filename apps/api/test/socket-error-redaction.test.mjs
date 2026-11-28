@@ -118,7 +118,7 @@ test('infrastructure failure with a sentinel message is never forwarded to the c
 test('safe 4xx WorkflowError keeps its own code and message on chat:error', async (t) => {
   process.env.STUB_CLOSE_RECEIPT = '1';
   t.after(() => { process.env.STUB_CLOSE_RECEIPT = undefined; });
-  const error = await sendChat(t.signal, { clientMessageId: 'redaction-workflow', text: 'Xin chào', conversationId: 'conv-redaction-2' });
+  const error = await sendChat(t.signal, { clientMessageId: 'redaction-workflow', text: 'Bạn hỗ trợ những việc nào?', conversationId: 'conv-redaction-2' });
   assert.ok(error, 'client must receive a chat:error');
   assert.equal(error.code, 'CHAT_REQUEST_UNAVAILABLE');
   assert.equal(error.message, 'Request no longer valid');

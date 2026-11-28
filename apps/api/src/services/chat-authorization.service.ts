@@ -1164,6 +1164,18 @@ async function replyWithOwnPerformance(authorization: Awaited<ReturnType<typeof 
       : `Kỳ ${period}. ${data.message ?? 'Chưa có kết quả KPI hiệu suất để hiển thị.'}`;
   return { reply, citations: [], attachments: [], proposedAction: null, abstain: false };
 }
+
+function replyToGreeting(message: string): ChatResult | undefined {
+  const greeting = message.normalize("NFD").toLocaleLowerCase("vi").replace(/\p{M}/gu, "")
+    .replace(/[\p{P}\p{S}]+/gu, " ").replace(/\s+/g, " ").trim();
+  if (!/^(?:(?:da )?(?:xin )?chao(?: buoi (?:sang|trua|chieu|toi))?(?: (?:ban|bot|guta(?: ai)?|guta workspace|tro ly|anh|chi|em|ca nha))?(?: (?:oi|nhe|nha|a))?|(?:hi|hello|hey)(?: (?:ban|bot|guta(?: ai)?))?)$/.test(greeting)) return undefined;
+
+  return {
+    reply: "Chào bạn! Mình là Guta AI. Bạn muốn tra cứu quy chế, lịch ca, công việc hay KPI?",
+    citations: [], attachments: [], proposedAction: null, abstain: false, decisionSource: "greeting-rule",
+  };
+}
+
 async function replyWithAttendancePolicy(authorization: Awaited<ReturnType<typeof beginAuthorizedChat>>, query: string): Promise<ChatResult> {
   const { result } = await executeGatewayTool(authorization.delegationToken, {
     requestId: authorization.requestId, tool: "query_policy", args: { query },
@@ -1394,11 +1406,11 @@ export async function authorizedChat(user: AuthenticatedUser, message: string, c
   const performancePeriod = ownPerformancePeriod(message);
   const authorization = await beginAuthorizedChat(user, period ?? undefined);
   try {
-    let result: ChatResult = period === null
+    let result: ChatResult = replyToGreeting(message) ?? (period === null
       ? { reply: "Bạn muốn xem trước kỳ nào? Hãy ghi rõ tháng, ví dụ 11/2026.", citations: [], attachments: [], proposedAction: null, abstain: false }
       : performancePeriod ? await replyWithOwnPerformance(authorization, performancePeriod)
         : isAttendanceDelayQuestion(message) ? await replyWithAttendancePolicy(authorization, message)
-          : await chatWithAiService(message, {}, conversationId, authorization);
+          : await chatWithAiService(message, {}, conversationId, authorization));
     const subject = result.degraded && period === undefined ? policyLookupSubject(message) : undefined;
     if (subject) result = await replyWithPolicyEvidence(authorization, message, subject);
     const { current, row, citations, attachments } = await revalidateChatAuthorization(user, authorization.requestId);
@@ -1523,7 +1535,10 @@ export async function authorizedChatStream(
 
   try {
     let result: ChatResult;
-    if (period === null) {
+    const greeting = replyToGreeting(message);
+    if (greeting) {
+      result = greeting;
+    } else if (period === null) {
       result = { reply: "Bạn muốn xem trước kỳ nào? Hãy ghi rõ tháng, ví dụ 11/2026.", citations: [], attachments: [], proposedAction: null, abstain: false };
     } else if (performancePeriod) {
       result = await replyWithOwnPerformance(authorization, performancePeriod);

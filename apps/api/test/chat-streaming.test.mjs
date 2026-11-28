@@ -144,6 +144,26 @@ async function collectSseEvents(response) {
   return events;
 }
 
+test('standalone greetings complete without calling the upstream AI service', async () => {
+  for (const message of ['Xin chào', 'XIN CHAO 👋', 'Chào bạn ơi!', 'Hello!']) {
+    const response = await callPost('staff', '/chat/stream', { message, clientMessageId: randomUUID() });
+    const events = await collectSseEvents(response);
+    assert.equal(response.status, 200);
+    assert.deepEqual(events.map(({ event }) => event), ['accepted', 'done']);
+    const { turn } = events[1].data;
+    assert.equal(turn.status, 'COMPLETED');
+    assert.match(turn.reply, /Chào bạn! Mình là Guta AI/);
+    assert.deepEqual(turn.citations, []);
+    assert.equal(turn.proposedAction, null);
+  }
+  const jsonResponse = await callPost('staff', '/chat', { message: 'Chào Guta AI!' });
+  const json = await jsonResponse.json();
+  assert.equal(jsonResponse.status, 200);
+  assert.equal(json.decisionSource, 'greeting-rule');
+  assert.deepEqual(json.citations, []);
+  assert.equal(upstreamCalls, 0);
+});
+
 test('policy lookup returns only the completed authorized excerpt if the provider times out mid-answer', async () => {
   upstreamHandler = async (req, res) => {
     for await (const _chunk of req) { /* wait for the request body */ }
@@ -185,7 +205,7 @@ test('policy stream preserves a complete model answer and returns it with verifi
     res.write('event: delta\ndata: {"delta":"quy trình đã duyệt."}\n\n');
     res.end('event: done\ndata: {"result":{"reply":"Trả lời từ quy trình đã duyệt."}}\n\n');
   };
-  const response = await callPost('staff', '/chat/stream', { message: 'Quy trình phục vụ chuẩn Guta', clientMessageId: randomUUID() });
+  const response = await callPost('staff', '/chat/stream', { message: 'Chào bạn, quy trình phục vụ chuẩn Guta?', clientMessageId: randomUUID() });
   const events = await collectSseEvents(response);
   assert.deepEqual(events.map(({ event }) => event), ['accepted', 'done']);
   assert.equal(events[1].data.turn.reply, 'Trả lời từ quy trình đã duyệt.');
@@ -215,7 +235,7 @@ test('1. partial chunk while upstream open: stream emits accepted, chunks, and d
 
   const clientMessageId = randomUUID();
   const res = await callPost('staff', '/chat/stream', {
-    message: 'Xin chào',
+    message: 'Bạn có thể giúp gì?',
     clientMessageId,
   });
 
@@ -1244,7 +1264,7 @@ test('a missing AI stream endpoint falls back to the scoped JSON endpoint and sa
     res.end(JSON.stringify({ reply: 'Xin chào từ dịch vụ tương thích.', abstain: false, proposedAction: { type: 'untrusted' } }));
   };
   const clientMessageId = randomUUID();
-  const response = await callPost('staff', '/chat/stream', { message: 'hi', clientMessageId });
+  const response = await callPost('staff', '/chat/stream', { message: 'Bạn hỗ trợ những việc nào?', clientMessageId });
   assert.equal(response.status, 200);
   const events = await collectSseEvents(response);
   assert.equal(events.at(-1).event, 'done');
