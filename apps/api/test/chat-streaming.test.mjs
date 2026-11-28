@@ -144,11 +144,12 @@ async function collectSseEvents(response) {
   return events;
 }
 
-test('policy lookup returns authorized excerpts when the provider times out before sending text', async () => {
+test('policy lookup returns only the completed authorized excerpt if the provider times out mid-answer', async () => {
   upstreamHandler = async (req, res) => {
     for await (const _chunk of req) { /* wait for the request body */ }
     if (req.url.endsWith('/stream')) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('event: delta\ndata: {"delta":"Incomplete provider text must be withheld."}\n\n');
       res.end('event: error\ndata: {"code":"AI_SERVICE_TIMEOUT"}\n\n');
     } else {
       res.writeHead(503, { 'Content-Type': 'application/json' });
@@ -171,6 +172,24 @@ test('policy lookup returns authorized excerpts when the provider times out befo
   assert.equal(jsonResponse.status, 200);
   assert.equal(json.decisionSource, 'policy-excerpt');
   assert.deepEqual(json.citations.map(({ document }) => document), ['Quy trình phục vụ chuẩn Guta']);
+});
+
+test('policy stream preserves a complete model answer and returns it with verified sources', async () => {
+  upstreamHandler = async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    await executeGatewayTool(body.delegationToken, { requestId: body.requestId, tool: 'query_policy', args: { query: body.message } });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('event: delta\ndata: {"delta":"Trả lời từ "}\n\n');
+    res.write('event: delta\ndata: {"delta":"quy trình đã duyệt."}\n\n');
+    res.end('event: done\ndata: {"result":{"reply":"Trả lời từ quy trình đã duyệt."}}\n\n');
+  };
+  const response = await callPost('staff', '/chat/stream', { message: 'Quy trình phục vụ chuẩn Guta', clientMessageId: randomUUID() });
+  const events = await collectSseEvents(response);
+  assert.deepEqual(events.map(({ event }) => event), ['accepted', 'done']);
+  assert.equal(events[1].data.turn.reply, 'Trả lời từ quy trình đã duyệt.');
+  assert.deepEqual(events[1].data.turn.citations.map(({ document }) => document), ['Quy trình phục vụ chuẩn Guta']);
 });
 
 // ----------------------------------------------------------------------------

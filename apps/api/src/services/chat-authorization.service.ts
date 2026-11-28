@@ -1445,12 +1445,12 @@ export async function authorizedChatStream(
   const performancePeriod = ownPerformancePeriod(message);
   const authorization = await beginAuthorizedChat(user, period ?? undefined);
 
+  const policySubject = period === undefined ? policyLookupSubject(message) : undefined;
   // ponytail: bounded coalescing with 40ms timer / 120 chars ceiling avoids per-token revalidation amplification; upgrade path: adaptive pacing based on upstream RTT.
   const COALESCE_DELAY_MS = 40;
   const COALESCE_MAX_CHARS = 120;
   let pendingDeltas: string[] = [];
   let pendingChars = 0;
-  let receivedModelText = false;
   let timer: NodeJS.Timeout | null = null;
   let flushError: unknown = null;
   let flushPromise: Promise<void> = Promise.resolve();
@@ -1543,7 +1543,9 @@ export async function authorizedChatStream(
               if (callbacks.signal?.aborted) {
                 throw new WorkflowError(499, 'CLIENT_CLOSED_REQUEST', 'Yêu cầu đã bị hủy');
               }
-              receivedModelText = true;
+              // Policy answers can contain several large source documents. Validate
+              // all of that evidence once before sending the complete answer.
+              if (policySubject) return;
               pendingDeltas.push(delta);
               pendingChars += delta.length;
               if (pendingChars >= COALESCE_MAX_CHARS) {
@@ -1557,11 +1559,9 @@ export async function authorizedChatStream(
       } catch (streamErr) {
         await flushPromise.catch(() => {});
         if (flushError) throw flushError;
-        const canReadEvidence = !receivedModelText && !callbacks.signal?.aborted && period === undefined
-          && streamErr instanceof WorkflowError && ['AI_SERVICE_TIMEOUT', 'AI_SERVICE_UNAVAILABLE', 'LLM_UNAVAILABLE'].includes(streamErr.code);
-        const subject = canReadEvidence ? policyLookupSubject(message) : undefined;
-        if (!subject) throw streamErr;
-        result = await replyWithPolicyEvidence(authorization, message, subject);
+        if (!policySubject || callbacks.signal?.aborted || !(streamErr instanceof WorkflowError)
+          || !['AI_SERVICE_TIMEOUT', 'AI_SERVICE_UNAVAILABLE', 'LLM_UNAVAILABLE'].includes(streamErr.code)) throw streamErr;
+        result = await replyWithPolicyEvidence(authorization, message, policySubject);
       }
     }
 
