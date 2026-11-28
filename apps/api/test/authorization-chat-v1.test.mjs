@@ -148,6 +148,8 @@ test('explicit policy lookup prioritizes relevant authorized titles and falls ba
     { title: 'Quy định xử phạt xác nhận đơn online trễ', content: 'Cửa hàng nộp báo cáo doanh thu hàng ngày.', version: 'fixture', acl },
     { title: 'Quy trình xử lý két tiền lệch', content: 'Tài liệu có phạm vi riêng.', version: 'fixture', acl: { ...acl, allowedProfiles: ['hr'] } },
     { title: 'Sổ tay tại cửa hàng', content: 'Nếu két tiền lệch, nhân viên liên hệ ca trưởng.', version: 'fixture', acl },
+    { title: 'Quy chế nội bộ về nghỉ phép và ngày lễ', content: 'Quy định chung về ngày nghỉ lễ.', version: 'fixture', acl },
+    { title: 'Phiếu đăng ký (thu_muc/quy chế nghỉ phép và ngày lễ)', content: 'Biểu mẫu theo dõi ngày làm việc.', version: 'fixture', acl },
   ]);
   try {
     const actor = await principal('staff');
@@ -160,8 +162,9 @@ test('explicit policy lookup prioritizes relevant authorized titles and falls ba
     };
     assert.deepEqual(await lookup('Quy định xử phạt nộp trễ doanh thu'), [String(added.insertedIds[0])]);
     const cash = await lookup('Quy trình xử lý két tiền lệch');
-    assert.equal(cash[0], String(added.insertedIds[3]));
-    assert.ok(!cash.includes(String(added.insertedIds[2])));
+    assert.deepEqual(cash, [String(added.insertedIds[3])]);
+    assert.deepEqual(await lookup('Quy định nghỉ lễ và ngày lễ GUTA'), [String(added.insertedIds[4])]);
+    assert.deepEqual(await lookup('Quy trình xử lý thẻ ngân hàng bị mất'), []);
   } finally {
     await policies.deleteMany({ _id: { $in: Object.values(added.insertedIds) } });
   }
