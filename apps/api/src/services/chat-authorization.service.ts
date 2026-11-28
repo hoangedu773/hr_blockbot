@@ -21,6 +21,7 @@ import { projectReadScope, visibleProject, WorkflowError, assertProjectWrite, as
 import { withCrmWriter } from "./crm-writer.service.js";
 import { ProjectModel } from "../models/Project.js";
 import { approvedDocuments, documentAllowed, documentReceipt, isAttendanceDelayQuestion, policyLookupSubject, policyReplyExcerpt } from "./document-authorization.service.js";
+import { markdownPreviewQuestion, replyFromMarkdownPreview } from "./markdown-rag-preview.service.js";
 import { chatWithAiService, streamChatWithAiService, type ChatResult } from "./ai-client.service.js";
 import { digest } from "./project-audit.service.js";
 import { EvaluationModel } from "../models/Evaluation.js";
@@ -1432,11 +1433,13 @@ export function computeProposalReply(proposedAction: any, period: string | null 
 
 export async function authorizedChat(user: AuthenticatedUser, message: string, conversationId?: string,
   onValidated?: (response: unknown, evidence: ChatHistoryEvidence) => Promise<void>) {
-  const period = revenueOpenIntent(message);
+  const previewQuery = markdownPreviewQuestion(message);
+  const period = previewQuery === undefined ? revenueOpenIntent(message) : undefined;
   const performancePeriod = ownPerformancePeriod(message);
   const authorization = await beginAuthorizedChat(user, period ?? undefined);
   try {
-    let result: ChatResult = await replyToSimpleChat(authorization, message) ?? (period === null
+    let result: ChatResult = previewQuery !== undefined ? await replyFromMarkdownPreview(previewQuery)
+      : await replyToSimpleChat(authorization, message) ?? (period === null
       ? { reply: "Bạn muốn xem trước kỳ nào? Hãy ghi rõ tháng, ví dụ 11/2026.", citations: [], attachments: [], proposedAction: null, abstain: false }
       : performancePeriod ? await replyWithOwnPerformance(authorization, performancePeriod)
         : isAttendanceDelayQuestion(message) ? await replyWithAttendancePolicy(authorization, message)
@@ -1446,7 +1449,7 @@ export async function authorizedChat(user: AuthenticatedUser, message: string, c
     const { current, row, citations, attachments } = await revalidateChatAuthorization(user, authorization.requestId);
     const proposedAction = await reloadServerProposedAction(current, row);
     const reply = computeProposalReply(proposedAction, period, result.reply);
-    const response = { ...result, reply, citations, attachments, proposedAction };
+    const response = { ...result, reply, citations: previewQuery === undefined ? citations : result.citations, attachments, proposedAction };
     if (onValidated) {
       const actionEvidence = proposalActionEvidence(proposedAction, row);
       await onValidated(response, {
@@ -1483,7 +1486,8 @@ export async function authorizedChatStream(
   if (callbacks.signal?.aborted) {
     throw new WorkflowError(499, 'CLIENT_CLOSED_REQUEST', 'Yêu cầu đã bị hủy');
   }
-  const period = revenueOpenIntent(message);
+  const previewQuery = markdownPreviewQuestion(message);
+  const period = previewQuery === undefined ? revenueOpenIntent(message) : undefined;
   const performancePeriod = ownPerformancePeriod(message);
   const authorization = await beginAuthorizedChat(user, period ?? undefined);
 
@@ -1565,7 +1569,8 @@ export async function authorizedChatStream(
 
   try {
     let result: ChatResult;
-    const simpleReply = await replyToSimpleChat(authorization, message);
+    const simpleReply = previewQuery === undefined ? await replyToSimpleChat(authorization, message)
+      : await replyFromMarkdownPreview(previewQuery);
     if (simpleReply) {
       result = simpleReply;
     } else if (period === null) {
@@ -1626,7 +1631,7 @@ export async function authorizedChatStream(
     }
     const proposedAction = await reloadServerProposedAction(current, row);
     const reply = computeProposalReply(proposedAction, period, result.reply);
-    const response = { ...result, reply, citations, attachments, proposedAction };
+    const response = { ...result, reply, citations: previewQuery === undefined ? citations : result.citations, attachments, proposedAction };
     if (callbacks.signal?.aborted) {
       throw new WorkflowError(499, 'CLIENT_CLOSED_REQUEST', 'Yêu cầu đã bị hủy');
     }

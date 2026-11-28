@@ -191,6 +191,30 @@ test('policy ranking ignores legacy vectors and receipts still bind the full sto
     await collection.updateOne({ _id: allowedDoc }, { $unset: { chunks: '' } });
   }
 });
+test('explicit Markdown preview reads its own corpus and cites only the requested year', async () => {
+  const collection = mongoose.connection.collection('markdown_rag_previews');
+  await collection.insertOne({ _id: 'markdown-v1', formatVersion: 1, sources: [
+    { title: 'Thông báo nghỉ Tết năm 2024', markdownSha256: 'a'.repeat(64), pages: [{ page: 1, text: 'Lịch nghỉ Tết năm 2024.' }] },
+    { title: 'Thông báo nghỉ Tết Nguyên Đán năm 2026', markdownSha256: 'b'.repeat(64), pages: [{ page: 2, text: 'Lịch nghỉ Tết Nguyên Đán năm 2026.' }] },
+  ] });
+  try {
+    const message = 'rag mới: thong bao nghi Tet Nguyen Dan nam 2026';
+    const start = outbound.length;
+    assert.equal((await request(null, '/chat', { message })).status, 401);
+    const json = await request('staff', '/chat', { message });
+    assert.equal(json.status, 200);
+    assert.match(json.body.reply, /Bản thử Markdown.*2026.*trang 2/);
+    assert.deepEqual(json.body.citations.map(({ article, version }) => [article, version]), [['Trang 2', 'bbbbbbbbbbbb']]);
+    const stream = await request('sm', '/chat/stream', { message, clientMessageId: randomUUID() });
+    assert.equal(stream.status, 200);
+    assert.match(stream.body, /event: done/);
+    assert.match(stream.body, /Bản thử Markdown/);
+    assert.doesNotMatch(stream.body, /năm 2024/);
+    assert.equal(outbound.length, start);
+  } finally {
+    await collection.deleteOne({ _id: 'markdown-v1' });
+  }
+});
 test('attachment ACL is checked independently; no public caching or unclassified file access', async () => {
   const allowed = await request('staff', '/attachments/pdf/isolated.pdf'); assert.equal(allowed.status, 200); assert.equal(allowed.headers.get('Cache-Control'), 'private, no-store');
   assert.equal((await request('staff', '/attachments/pdf/unclassified.pdf')).status, 404);
