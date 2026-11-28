@@ -34,6 +34,10 @@ router.get('/scheduling/me', endpoint(async (req, res) => {
   const query = parse(z.object({ from: ScheduleDateSchema, to: ScheduleDateSchema }).strict(), req.query);
   res.json(await schedules.personalSchedule(req.user!, query.from, query.to, true));
 }));
+router.get('/scheduling/published-week/me', endpoint(async (req, res) => {
+  const { weekStart } = parse(z.object({ weekStart: ScheduleDateSchema }).strict(), req.query);
+  res.json(await schedules.publishedHomeStoreSchedule(req.user!, weekStart));
+}));
 router.get('/scheduling/weeks/:weekId/partners', endpoint(async (req, res) => {
   const { assignmentId } = parse(z.object({ assignmentId: z.string().uuid().optional() }).strict(), req.query);
   res.json(await schedules.schedulePartners(req.user!, req.params.weekId, assignmentId));

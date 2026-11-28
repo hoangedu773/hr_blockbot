@@ -64,6 +64,7 @@ export type OperationalScheduleWeek = {
 };
 export type SchedulingAccess = {
   canReadSelf: boolean; canRequest: boolean; canRespond: boolean; employeeId: string | null;
+  homeStore?: { id: string; name: string } | null;
   stores: { id: string; name: string; canRead: boolean; canManage: boolean; canPublish: boolean; canConfigure: boolean; canReview: boolean }[];
 };
 export type PersonalSchedule = {
@@ -72,6 +73,14 @@ export type PersonalSchedule = {
   legacyTruncated?: boolean;
   assignments: (ScheduleAssignment & { weekId: string; weekVersion: number; storeId: string; storeName: string })[];
   requests: (ScheduleChange & { weekId: string; weekVersion: number; storeName: string })[];
+};
+
+export type PublishedStoreSchedule = {
+  storeId: string;
+  storeName: string;
+  weekStart: string;
+  publishedAt: string | null;
+  assignments: Pick<ScheduleAssignment, 'id' | 'employeeId' | 'employeeName' | 'employeeCode' | 'date' | 'shiftCode' | 'shiftName' | 'intervals'>[];
 };
 
 const RegistrationSlotSchema = z.object({ date: ScheduleDateSchema, shiftId: Id, shiftVersion: z.number().int().positive() }).strict();

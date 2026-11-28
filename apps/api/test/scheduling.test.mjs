@@ -92,6 +92,15 @@ test('drafts are private, identity/store/weekday are checked and simultaneous st
   assert.equal(own.body.legacyEntries.length, 1); assert.equal(own.body.legacyEntries[0].shiftCode, 'LEGACY_ONLY');
   assert.doesNotMatch(JSON.stringify(own.body), /FOREIGN_LEGACY/);
   assert.equal((await call('staffB', `/scheduling/weeks/${week.id}/partners`)).status, 403);
+  const shared = await call('staff', `/scheduling/published-week/me?weekStart=${weekStart}`);
+  assert.equal(shared.status, 200);
+  assert.equal(shared.body.storeId, store());
+  assert.equal(shared.body.publishedAt, null);
+  assert.deepEqual(shared.body.assignments, [], 'draft assignments are hidden from coworkers');
+  assert.equal((await call(null, `/scheduling/published-week/me?weekStart=${weekStart}`)).status, 401);
+  assert.equal((await call('system_admin', `/scheduling/published-week/me?weekStart=${weekStart}`)).status, 403);
+  assert.equal((await call('staff', `/scheduling/published-week/me?weekStart=${weekStart}&storeId=${fixture.stores[1]._id}`)).status, 400);
+  assert.equal((await call('staff', `/scheduling/published-week/me?weekStart=${datePlus(weekStart, 1)}`)).status, 400);
 });
 test('publishing is atomic, self view excludes teammates, notification failure remains retryable and catalog edits retain published snapshots', async () => {
   const original = NotificationModel.updateOne;
@@ -102,6 +111,14 @@ test('publishing is atomic, self view excludes teammates, notification failure r
   const count = await NotificationModel.countDocuments(); await call('sm', `/scheduling/weeks/${week.id}/retry-notices`, {}); assert.equal(await NotificationModel.countDocuments(), count);
   const own = (await call('staff', `/scheduling/me?from=${weekStart}&to=${datePlus(weekStart, 6)}`)).body;
   assert.equal(own.assignments.length, 1); assert.equal(own.assignments[0].employeeId, id('staff')); assert.doesNotMatch(JSON.stringify(own), /NEVER_SEND_BANK|passwordHash/);
+  const shared = (await call('staff', `/scheduling/published-week/me?weekStart=${weekStart}`)).body;
+  assert.ok(shared.publishedAt);
+  assert.deepEqual(shared.assignments.map(a => a.employeeId).sort(), [id('staff'), id('ptch')].sort());
+  assert.deepEqual(Object.keys(shared).sort(), ['storeId', 'storeName', 'weekStart', 'publishedAt', 'assignments'].sort());
+  assert.deepEqual(Object.keys(shared.assignments[0]).sort(), ['id', 'employeeId', 'employeeName', 'employeeCode', 'date', 'shiftCode', 'shiftName', 'intervals'].sort());
+  const otherStore = (await call('staffB', `/scheduling/published-week/me?weekStart=${weekStart}`)).body;
+  assert.equal(otherStore.storeId, String(fixture.stores[1]._id));
+  assert.deepEqual(otherStore.assignments, [], 'another store cannot read this published schedule');
   const changed = await call('sm', `/scheduling/stores/${store()}/shifts`, { expectedVersion: a1.version, definition: { code: a1.code, name: a1.name, active: true, intervals: [{ startMinute: 540, endMinute: 720 }] } });
   assert.equal(changed.status, 200); a1 = changed.body;
   assert.equal((await getWeek()).published[0].intervals[0].startMinute, 480);
@@ -121,6 +138,9 @@ test('two-way swap fixes both shifts before recipient consent and updates withou
   assert.equal(week.published.find((a) => a.id === source.id).employeeId, id('ptch')); assert.equal(week.published.find((a) => a.id === target.id).employeeId, id('staff'));
   assert.equal(week.published.find((a) => a.id === source.id).intervals[0].startMinute, 480, 'consented published hours do not silently change to updated catalog');
   assert.equal(week.requests[0].status, 'APPROVED'); assert.equal((await call('staff', `/scheduling/weeks/${week.id}/changes`, body)).body.request.id, swap.id);
+  const shared = (await call('staff', `/scheduling/published-week/me?weekStart=${weekStart}`)).body;
+  assert.equal(shared.assignments.find(a => a.id === source.id).employeeId, id('ptch'));
+  assert.equal(shared.assignments.find(a => a.id === target.id).employeeId, id('staff'));
 });
 test('a participating manager cannot self-approve; revoked receiver authority blocks direct consent before reassignment', async () => {
   const source = week.published.find((a) => a.employeeId === id('staff'));

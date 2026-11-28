@@ -104,11 +104,25 @@ try {
   let board = await OperationalWeekModel.findOne({ weekStart }).lean(); assert.equal(board.draft.length, 2); assert.equal(board.published.length, 0);
   const employee = await login('staff'); await selectWeek(employee);
   await employee.getByRole('heading', { name: 'Chưa có ca đã công bố trong tuần này', exact: true }).waitFor();
+  await employee.getByRole('tab', { name: 'Lịch cửa hàng', exact: true }).click();
+  await employee.getByRole('heading', { name: 'Tuần này chưa công bố lịch cửa hàng', exact: true }).waitFor();
+  assert.equal(await employee.locator('.schedule-coworkers tbody tr').count(), 0);
+  await employee.getByRole('tab', { name: 'Lịch của tôi', exact: true }).click();
   await manager.getByRole('button', { name: 'Công bố lịch', exact: true }).click();
   await manager.getByText('Đã công bố lịch và lưu thông báo cho nhân viên.', { exact: true }).waitFor();
   board = await OperationalWeekModel.findOne({ weekStart }).lean(); assert.equal(board.published.length, 2); verifySchedule(board);
   await manager.screenshot({ path: path.join(output, 'published-week.png') });
   await employee.getByRole('button', { name: 'Tải lại lịch', exact: true }).click();
+  await employee.getByRole('tab', { name: 'Lịch cửa hàng', exact: true }).click();
+  await employee.locator('.schedule-coworkers tbody tr').first().waitFor();
+  assert.equal(await employee.locator('.schedule-coworkers tbody tr').count(), 2);
+  assert.match(await employee.locator('.schedule-coworkers-own').innerText(), /V1-staff/);
+  assert.equal(await employee.getByRole('button', { name: 'Công bố lịch', exact: true }).count(), 0);
+  await employee.screenshot({ path: path.join(output, 'coworker-week.png') });
+  await employee.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await employee.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  await employee.screenshot({ path: path.join(output, 'coworker-week-mobile.png') });
+  await employee.setViewportSize({ width: 1440, height: 1000 });
   await employee.getByRole('button', { name: 'Xin đổi / nhận ca thay', exact: true }).click();
   const dialog = employee.getByRole('dialog', { name: 'Đề nghị đổi ca', exact: true });
   await dialog.getByLabel('Hình thức', { exact: true }).selectOption('SWAP');
@@ -116,6 +130,7 @@ try {
   await dialog.getByLabel('Ca muốn nhận lại', { exact: true }).selectOption(board.published.find((a) => a.employeeId === String(fixture.actors.ptch.employee._id)).id);
   await dialog.getByLabel('Lý do / phản hồi', { exact: true }).fill('Owned employee swap request');
   await dialog.getByRole('button', { name: 'Gửi đề nghị đổi ca', exact: true }).click(); await dialog.waitFor({ state: 'hidden' });
+  await employee.getByRole('tab', { name: 'Lịch của tôi', exact: true }).click();
   const receiver = await login('ptch'); await selectWeek(receiver);
   await respond(receiver, 'Đồng ý nhận / đổi ca', 'Owned recipient agrees');
   await employee.getByRole('button', { name: 'Tải lại lịch', exact: true }).click();
@@ -170,6 +185,10 @@ try {
   await chat(manager, 'Xác nhận', /Đã duyệt thành công 4/);
   await chat(manager, `Công bố lịch tuần ${next}`, /Bản xem trước công bố/);
   await chat(manager, 'Xác nhận', /Đã công bố chính thức/);
+  const coworkerReply = await chat(employee, `Lịch cửa hàng tuần ${next}`, /Lịch cửa hàng của bạn/);
+  assert.match(coworkerReply, /Isolated V1 ptch/);
+  assert.match(coworkerReply, /Isolated V1 staff \(Bạn\)/);
+  assert.match(coworkerReply, /SYNTH-NIGHT/);
   const options = await chat(employee, `Đổi ca SYNTH-A ngày ${next} với Isolated V1 ptch`, /Bạn muốn nhận lại ca nào/);
   assert.match(options, /SYNTH-NIGHT/);
   assert.doesNotMatch(options, /SYNTH-A/); // Taking B's Wednesday ca would overlap A's Wednesday ca.

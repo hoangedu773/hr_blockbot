@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   ScheduleDateSchema, ScheduleDraftInputSchema, ScheduleChangeCreateSchema, ScheduleChangeActionSchema, ShiftDefinitionInputSchema,
   ScheduleRegistrationCreateSchema, ScheduleRegistrationAddSchema, ScheduleRegistrationActionSchema,
-  type ScheduleRegistration, type ScheduleRegistrations,
+  type ScheduleRegistration, type ScheduleRegistrations, type PublishedStoreSchedule,
   type AuthorizationCapability, type ScheduleAssignment, type ScheduleChange, type OperationalScheduleWeek as ScheduleWeek, type SchedulingAccess, type PersonalSchedule,
 } from '@hr-blockbot/contracts';
 import type { AuthenticatedUser } from '../middlewares/auth.middleware.js';
@@ -75,7 +75,9 @@ const storeAllowed = (user: AuthenticatedUser, storeId: string, cap: Authorizati
 };
 export function schedulingAccess(user: AuthenticatedUser): SchedulingAccess {
   const own = (cap: AuthorizationCapability) => { try { requireCapability(user, cap, { employeeId: user.employeeId }); return true; } catch { return false; } };
+  const home = user.canonical?.verifiedStores.find(s => s.id === user.canonical?.ownStoreId);
   return { employeeId: user.employeeId ?? null, canReadSelf: own('schedules.read_self'), canRequest: own('schedule_changes.request'), canRespond: own('schedule_changes.respond'),
+    homeStore: own('schedules.read_self') && home ? { id: home.id, name: home.name } : null,
     stores: (user.canonical?.verifiedStores ?? []).map((s) => ({ id: s.id, name: s.name,
       canRead: storeAllowed(user, s.id, 'schedules.read_store'), canManage: storeAllowed(user, s.id, 'schedules.manage'),
       canPublish: storeAllowed(user, s.id, 'schedules.publish'), canConfigure: storeAllowed(user, s.id, 'shifts.manage'), canReview: storeAllowed(user, s.id, 'schedule_changes.review'),
@@ -628,6 +630,17 @@ function registrationHome(actor: AuthenticatedUser) {
   const store = actor.canonical?.verifiedStores.find((s) => s.id === actor.canonical?.ownStoreId);
   if (!actor.employeeId || !store) return fail('RBAC_DENIED', 'Cần có cửa hàng công tác đã xác minh để đăng ký ca.', 403);
   return { employeeId: actor.employeeId, store };
+}
+export async function publishedHomeStoreSchedule(actor: AuthenticatedUser, weekStart: string): Promise<PublishedStoreSchedule> {
+  requireCapability(actor, 'schedules.read_self', { employeeId: actor.employeeId });
+  const { store } = registrationHome(actor);
+  const row: any = await Week.findById(registrationWeekId(store.id, weekStart)).lean();
+  if (row) verifySchedule(row);
+  return {
+    storeId: store.id, storeName: store.name, weekStart, publishedAt: row?.publishedAt ?? null,
+    assignments: row?.publishedAt ? row.published.map(({ id, employeeId, employeeName, employeeCode, date, shiftCode, shiftName, intervals }: ScheduleAssignment) =>
+      ({ id, employeeId, employeeName, employeeCode, date, shiftCode, shiftName, intervals })) : [],
+  };
 }
 function registrationDto(row: any, item: StoredRegistration, actor: AuthenticatedUser, manageable: boolean): ScheduleRegistration {
   const { employeeName, employeeId, date, shiftId, shiftCode, shiftName, intervals } = item.alternative ?? item.requested;

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { NotificationItem, PersonalSchedule, ScheduleAssignment, ScheduleChange, OperationalScheduleWeek as ScheduleWeek, SchedulingAccess, ShiftDefinition, ShiftDefinitionInput } from '@hr-blockbot/contracts';
+import type { NotificationItem, PersonalSchedule, PublishedStoreSchedule, ScheduleAssignment, ScheduleChange, OperationalScheduleWeek as ScheduleWeek, SchedulingAccess, ShiftDefinition, ShiftDefinitionInput } from '@hr-blockbot/contracts';
 import { ShiftDefinitionInputSchema } from '@hr-blockbot/contracts';
 import { requestJson } from '../services/api';
 import { fetchNotifications, markNotificationRead } from '../services/api';
 import { ScheduleRegistrationPanel } from './ScheduleRegistrationPanel';
 import { PersonalScheduleCalendar } from './PersonalScheduleCalendar';
+import { PublishedStoreScheduleView } from './PublishedStoreScheduleView';
 import { CrmDialog } from './ui/CrmDialog';
 import '../styles/scheduling.css';
 
@@ -26,7 +27,8 @@ const draftOf = (w: ScheduleWeek | null): Draft => w?.draft.map(({ id, employeeI
 type ChangeModal = { mode: 'create'; a: PersonalSchedule['assignments'][number] } | { mode: 'action'; r: ScheduleChange; weekId: string; version: number; action: string };
 
 export function SchedulingView() {
-  const [access, setAccess] = useState<SchedulingAccess | null>(null), [tab, setTab] = useState<'week' | 'mine' | 'shifts'>('mine');
+  const [access, setAccess] = useState<SchedulingAccess | null>(null), [tab, setTab] = useState<'week' | 'mine' | 'shifts' | 'coworkers'>('mine');
+  const [coworkerWeek, setCoworkerWeek] = useState<PublishedStoreSchedule | null>(null);
   const [storeId, setStoreId] = useState(''), [weekStart, setWeekStart] = useState(monday(today()));
   const [week, setWeek] = useState<ScheduleWeek | null>(null), [draft, setDraft] = useState<Draft>([]), [roster, setRoster] = useState<Roster[]>([]), [shifts, setShifts] = useState<ShiftDefinition[]>([]);
   const [mine, setMine] = useState<PersonalSchedule | null>(null), [busy, setBusy] = useState(false), [loading, setLoading] = useState(true), [error, setError] = useState(''), [message, setMessage] = useState('');
@@ -55,7 +57,13 @@ export function SchedulingView() {
     const current = ++sequence.current;
     setLoading(true); setError('');
     try {
-      if (tab === 'mine') { const result = await requestJson<PersonalSchedule>(`/scheduling/me?from=${weekStart}&to=${dayPlus(weekStart, 6)}`); if (current === sequence.current) setMine(result); }
+      if (tab === 'mine' || tab === 'coworkers') {
+        const [result, published] = await Promise.all([
+          requestJson<PersonalSchedule>(`/scheduling/me?from=${weekStart}&to=${dayPlus(weekStart, 6)}`),
+          tab === 'coworkers' ? requestJson<PublishedStoreSchedule>(`/scheduling/published-week/me?weekStart=${weekStart}`) : Promise.resolve(null),
+        ]);
+        if (current === sequence.current) { setMine(result); setCoworkerWeek(published); }
+      }
       else if (storeId) {
         const [w, definitions, people] = await Promise.all([
           requestJson<{ week: ScheduleWeek | null }>(`/scheduling/stores/${storeId}/week?weekStart=${weekStart}`),
@@ -67,7 +75,7 @@ export function SchedulingView() {
     } catch (e) { if (current === sequence.current) setError(e instanceof Error ? e.message : 'Không tải được lịch.'); }
     finally { if (current === sequence.current) setLoading(false); }
   }, [tab, storeId, weekStart, selectedStore?.canManage]);
-  useEffect(() => { setWeek(null); setDraft([]); setMine(null); setShifts([]); setRoster([]); if (access) void load(); return () => { sequence.current++; }; }, [access, load]);
+  useEffect(() => { setWeek(null); setDraft([]); setMine(null); setCoworkerWeek(null); setShifts([]); setRoster([]); if (access) void load(); return () => { sequence.current++; }; }, [access, load]);
   const run = async (work: () => Promise<unknown>, success: string) => {
     if (busy) return; setBusy(true); setError('');
     try { await work(); setMessage(success); setSlot(null); setShiftForm(null); setChange(null); await load(); }
@@ -119,11 +127,12 @@ export function SchedulingView() {
     <header className="crm-work-heading"><div><p className="crm-work-eyebrow">ĐIỀU PHỐI CỬA HÀNG</p><h2>Lịch làm & phân ca</h2><p>Giờ Việt Nam · Lịch nháp được công bố sau khi quản lý kiểm tra.</p></div><button className="btn" disabled={busy || loading} onClick={reload}>Tải lại lịch</button></header>
     <div className="crm-work-actions" role="tablist" aria-label="Khu vực lịch làm">
       {access.canReadSelf && <button className={`btn ${tab === 'mine' ? 'btn--primary' : ''}`} role="tab" aria-selected={tab === 'mine'} disabled={dirty || busy} onClick={() => setTab('mine')}>Lịch của tôi</button>}
+      {access.canReadSelf && access.homeStore && <button className={`btn ${tab === 'coworkers' ? 'btn--primary' : ''}`} role="tab" aria-selected={tab === 'coworkers'} disabled={dirty || busy} onClick={() => setTab('coworkers')}>Lịch cửa hàng</button>}
       {!!access.stores.length && <button className={`btn ${tab === 'week' ? 'btn--primary' : ''}`} role="tab" aria-selected={tab === 'week'} disabled={dirty || busy} onClick={() => setTab('week')}>Lịch tuần cửa hàng</button>}
       {access.stores.some((s) => s.canConfigure) && <button className={`btn ${tab === 'shifts' ? 'btn--primary' : ''}`} role="tab" aria-selected={tab === 'shifts'} disabled={dirty || busy} onClick={() => setTab('shifts')}>Danh mục ca</button>}
     </div>
     <div className="crm-work-toolbar schedule-filters">
-      {tab !== 'mine' && <label className="field">Cửa hàng<select className="input" aria-label="Cửa hàng" value={storeId} disabled={busy || dirty} onChange={(e) => setStoreId(e.target.value)}>{access.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>}
+      {(tab === 'week' || tab === 'shifts') && <label className="field">Cửa hàng<select className="input" aria-label="Cửa hàng" value={storeId} disabled={busy || dirty} onChange={(e) => setStoreId(e.target.value)}>{access.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>}
       {tab !== 'shifts' && <><button className="btn" disabled={dirty || busy} onClick={() => setWeekStart(dayPlus(weekStart, -7))}>Tuần trước</button><label className="field">Tuần bắt đầu<input className="input" type="date" value={weekStart} disabled={dirty || busy} onChange={(e) => { if (e.target.value) setWeekStart(monday(e.target.value)); }} /></label><button className="btn" disabled={dirty || busy} onClick={() => setWeekStart(dayPlus(weekStart, 7))}>Tuần sau</button></>}
     </div>
     {message && <p role="status">{message}</p>}{error && <p role="alert" className="banner banner--error">{error}</p>}
@@ -152,7 +161,7 @@ export function SchedulingView() {
         <h3>Yêu cầu đổi ca trong tuần</h3>{!week.requests.length && <p>Chưa có yêu cầu đổi ca.</p>}{week.hasUnpublishedChanges && <p>Bỏ bản nháp cũ trước khi xử lý yêu cầu đổi ca.</p>}{week.requests.map((r) => renderRequest(r, week.id, week.version, selectedStore?.canReview))}
         <details><summary>Lịch sử thay đổi</summary><ol className="crm-work-history">{week.history.slice().reverse().map((e, i) => <li key={i}>{new Date(e.at).toLocaleString('vi-VN')} · {e.action} · {e.reason}</li>)}</ol></details>
       </>}
-    </> : <>
+    </> : tab === 'coworkers' ? <PublishedStoreScheduleView schedule={coworkerWeek} mine={mine} days={days} employeeId={access.employeeId} canRequest={access.canRequest} busy={busy} hours={hours} future={future} onRequest={a => void openRequest(a)} /> : <>
       <PersonalScheduleCalendar days={days} currentDate={today()} schedule={mine} canRequest={access.canRequest} busy={busy} hours={hours} future={future} onRequest={a => void openRequest(a)} />
       {access.canReadSelf && <ScheduleRegistrationPanel key={'self:' + weekStart} days={days} today={today()} hours={hours} blocked={busy} canRequest={access.canRequest} onChanged={load} />}
       <h3>Yêu cầu tôi tham gia</h3>{!mine?.requests.length && <p>Chưa có yêu cầu đổi ca.</p>}{mine?.requests.map((r) => renderRequest(r, r.weekId, r.weekVersion))}

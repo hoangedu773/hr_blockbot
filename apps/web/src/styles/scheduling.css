@@ -1,4 +1,13 @@
 .schedule-workspace { gap: 1.2rem; min-width: 0; }
+.schedule-coworkers { min-width: 0; }
+.schedule-coworkers-grid tbody th { position: sticky; left: 0; z-index: 1; background: var(--surface-card); }
+.schedule-coworkers-grid .schedule-coworkers-own { background: color-mix(in srgb, var(--accent-action) 7%, var(--surface-card)); }
+.schedule-coworkers-grid .schedule-coworkers-own th { background: var(--surface-raised); }
+.schedule-coworkers-you { display: inline-block; margin-left: 8px; padding: 2px 6px; border-radius: 4px; color: var(--accent-action); background: var(--accent-quiet); font-size: 10px; }
+.schedule-coworkers-slot { display: grid; gap: 6px; margin-bottom: 8px; padding: 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-card); font-size: 12px; line-height: 1.6; }
+.schedule-coworkers-slot small, .schedule-coworkers-empty { color: var(--text-secondary); }
+.schedule-coworkers-slot .btn { margin-top: 4px; padding: 7px; min-height: 36px; font-size: 11px; white-space: normal; }
+.schedule-coworkers .schedule-grid-scroll:focus-visible { outline: 2px solid var(--accent-solid); outline-offset: 2px; }
 .schedule-personal-section { min-width: 0; }
 .schedule-personal-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 .schedule-personal-heading h3 { margin: 0 0 6px; font-size: 22px; font-weight: 600; }

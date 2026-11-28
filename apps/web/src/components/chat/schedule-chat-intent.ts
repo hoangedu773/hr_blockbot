@@ -42,7 +42,7 @@ const rules: [ScheduleIntent, RegExp][] = [
   ['requests', /(?:xem|danh sach|co|kiem tra)\s+(?:nhung\s+|cac\s+)?(?:yeu cau|de nghi|don)\s+(?:doi ca|nhan ca thay)|(?:yeu cau|de nghi)\s+doi ca(?:\s+nao|\s+trong tuan|\s+dang cho|\s+cua toi)?$/],
   ['request-change', /(?:xin|muon|de nghi|nho)\s+(?:nguoi\s+|quan ly\s+|dong nghiep\s+)?(?:doi(?:\s+sang)?\s+ca|nhan ca thay|thay ca|truc thay)|nho\s+(?:sm|quan ly)\s+(?:tim|bo tri)\s+nguoi.*(?:nhan ca|thay ca|doi ca)|^doi(?:\s+sang)?\s+ca\b|^nhan ca thay\b/],
   ['shifts', /(?:danh muc|danh sach|cac|cau hinh|gio)\s+(?:ma\s+)?\bca\b(?:\s+lam|\s+truc|\s+cua hang)?|^danh muc ca$/],
-  ['store-week', /(?:lich tuan|lich lam|lich phan ca|xem lich)\s+(?:cua hang|chi nhanh|quan|guta)|lich cửa hàng|lich tuan cua hang/],
+  ['store-week', /(?:lich tuan|lich lam|lich phan ca|xem lich)\s+(?:cua hang|chi nhanh|quan|guta)|lich cua hang|lich dong nghiep/],
   ['mine', /(?:lich lam|lich truc|ca lam|ca truc|lich)\s+(?:viec\s+)?(?:cua\s+)?(?:toi|minh|em|ca nhan)|(?:hom nay|ngay mai|tuan nay|tuan sau)\s+(?:toi|minh|em)\s+lam\s+ca\s+nao|^lich cua toi|^lich lam tuan/],
 ];
 
@@ -52,7 +52,7 @@ export function detectScheduleIntent(text: string, inContext: boolean): Schedule
   if (/\b(?:bieu mau|quy dinh|quy che|chinh sach|tai lieu|di tre|nghi le|cham cong|tien ket|kpi|doanh thu|hieu suat|tiep nhan|ho so|ung vien|cong viec co thang diem|viec co thang diem|nhiem vu|nghiem thu|bao cao ban hang|uy quyen|danh sach chi nhanh|danh sach cua hang|danh ba nhan su|danh sach nhan su|danh sach nhan vien|so dien thoai|thong bao|xin bo sung nhan su|dieu chuyen)\b/.test(command)) {
     return null;
   }
-  const hasScheduleKeyword = /\b(?:lich lam|lich truc|lich tuan|lich cua toi|phan ca|dang ky ca|bang dang ky|doi ca|nhan ca thay|thay ca|danh muc ca|ma ca|ca lam|ca truc|ca sang|ca chieu|ca toi|ca a1|ca a2|ca b1|ca b2)\b/.test(command);
+  const hasScheduleKeyword = /\b(?:lich lam|lich truc|lich tuan|lich cua toi|lich cua hang|lich dong nghiep|phan ca|dang ky ca|bang dang ky|doi ca|nhan ca thay|thay ca|danh muc ca|ma ca|ca lam|ca truc|ca sang|ca chieu|ca toi|ca a1|ca a2|ca b1|ca b2)\b/.test(command);
   // Short commands such as “đồng ý nhận ca” and “công bố lịch” match an exact rule.
   if (!hasScheduleKeyword && !inContext && !rules.some(([intent, pattern]) =>
     ['accept-change', 'decline-change', 'publish-week'].includes(intent) && pattern.test(command))) return null;
