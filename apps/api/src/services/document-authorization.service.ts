@@ -183,6 +183,34 @@ function retrievalSnapshot(document: Record<string, any>) {
 
 const policyTitleStopwords = new Set(["về", "của", "và", "theo", "hiện", "hành", "tại", "guta", "xử", "lý", "gì", "nào", "không"]);
 
+export function policyLookupSubject(query: string): string | undefined {
+  return normalizeText(query)
+    .match(/^(?:cho (?:tôi|minh|mình|em) hỏi |tra cứu |xem |tìm |có )?(?:quy định|quy chế|quy trình|hướng dẫn|tài liệu)\s+(.+)$/u)?.[1];
+}
+
+export function policyReplyExcerpt(text: string, subject: string): string {
+  const clean = text.normalize("NFC").replace(/\s+/gu, " ").trim();
+  const excerptLength = 720;
+  if (clean.length <= excerptLength) return clean;
+
+  const terms = [...termsOf(subject)].filter((term) => !policyTitleStopwords.has(term));
+  const lower = clean.toLocaleLowerCase("vi");
+  let bestStart = 0;
+  let bestScore = 0;
+  const anchors = [0, ...terms.map((term) => lower.indexOf(term)).filter((index) => index >= 0)];
+  for (const anchor of anchors) {
+    const start = Math.max(0, anchor - 100);
+    const candidate = lower.slice(start, start + excerptLength);
+    const score = terms.filter((term) => candidate.includes(term)).length;
+    if (score > bestScore) {
+      bestScore = score;
+      bestStart = start;
+    }
+  }
+  const end = bestStart + excerptLength;
+  return `${bestStart ? "…" : ""}${clean.slice(bestStart, end)}${end < clean.length ? "…" : ""}`;
+}
+
 function matchingPolicyTitles<T extends { title?: string }>(documents: T[], words: string[], phrases: string[]): T[] {
   const keywords = [...new Set(words)];
   if (keywords.length < 2) return [];
@@ -231,8 +259,7 @@ export async function approvedDocuments(user: AuthenticatedUser, query = "", onS
   // Only ACL-approved IDs are allowed into content retrieval. Recheck the ACL
   // from the content snapshot as well, in case it changed between the two reads.
   onStage?.("policy_candidate_read");
-  const subject = attendanceTerms.length ? undefined : normalizeText(query)
-    .match(/^(?:cho (?:tôi|minh|mình|em) hỏi |tra cứu |xem |tìm |có )?(?:quy định|quy chế|quy trình|hướng dẫn|tài liệu)\s+(.+)$/u)?.[1];
+  const subject = attendanceTerms.length ? undefined : policyLookupSubject(query);
   const subjectWords = subject?.split(" ")
     .filter((word) => word.length > 1 && !STOPWORDS.has(word) && !policyTitleStopwords.has(word)).slice(0, 24) ?? [];
   const subjectPhrases = [...new Set(subjectWords.slice(1).map((word, index) => `${subjectWords[index]} ${word}`))];

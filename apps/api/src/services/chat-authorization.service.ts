@@ -20,7 +20,7 @@ import { requireCapability, employeeScopeQuery, allowedStoreIds } from "./author
 import { projectReadScope, visibleProject, WorkflowError, assertProjectWrite, assertExecutionAllowed, objectId } from "./project-workflow.service.js";
 import { withCrmWriter } from "./crm-writer.service.js";
 import { ProjectModel } from "../models/Project.js";
-import { approvedDocuments, documentAllowed, documentReceipt, isAttendanceDelayQuestion } from "./document-authorization.service.js";
+import { approvedDocuments, documentAllowed, documentReceipt, isAttendanceDelayQuestion, policyLookupSubject, policyReplyExcerpt } from "./document-authorization.service.js";
 import { chatWithAiService, streamChatWithAiService, type ChatResult } from "./ai-client.service.js";
 import { digest } from "./project-audit.service.js";
 import { EvaluationModel } from "../models/Evaluation.js";
@@ -1178,6 +1178,20 @@ async function replyWithAttendancePolicy(authorization: Awaited<ReturnType<typeo
   };
 }
 
+async function replyWithPolicyEvidence(authorization: Awaited<ReturnType<typeof beginAuthorizedChat>>, query: string, subject: string): Promise<ChatResult> {
+  const { result } = await executeGatewayTool(authorization.delegationToken, {
+    requestId: authorization.requestId, tool: "query_policy", args: { query },
+  });
+  const rows = Array.isArray(result) ? result as Array<{ title: string; text: string }> : [];
+  const excerpts = rows.map(({ title, text }) => `**${title}**\n\n> ${policyReplyExcerpt(text, subject)}`);
+  return {
+    reply: excerpts.length
+      ? "Mình tìm được các đoạn trích sau trong tài liệu bạn có quyền xem:\n\n" + excerpts.join("\n\n")
+      : "Mình chưa tìm thấy đoạn nào về nội dung này trong tài liệu bạn có quyền xem. Bạn có thể nêu rõ tên quy chế hoặc hỏi người phụ trách.",
+    citations: [], attachments: [], proposedAction: null, abstain: !excerpts.length, decisionSource: "policy-excerpt",
+  };
+}
+
 export async function revalidateChatAuthorization(user: AuthenticatedUser, requestId: string): Promise<{ current: AuthenticatedUser; row: ChatAuthorizationRequestDoc; citations: { document: string; version: string; score: number; article?: string }[]; attachments: { title: string; type: "pdf" | "image"; url: string; fileName: string }[] }> {
   const row = await receipts().findOne({ _id: requestId, userId: user.userId, securityVersion: user.securityVersion, status: "ACTIVE", expiresAt: { $gt: new Date() } });
   if (!row) throw new WorkflowError(403, "CHAT_REQUEST_UNAVAILABLE", "Request no longer valid");
@@ -1380,11 +1394,13 @@ export async function authorizedChat(user: AuthenticatedUser, message: string, c
   const performancePeriod = ownPerformancePeriod(message);
   const authorization = await beginAuthorizedChat(user, period ?? undefined);
   try {
-    const result: ChatResult = period === null
+    let result: ChatResult = period === null
       ? { reply: "Bạn muốn xem trước kỳ nào? Hãy ghi rõ tháng, ví dụ 11/2026.", citations: [], attachments: [], proposedAction: null, abstain: false }
       : performancePeriod ? await replyWithOwnPerformance(authorization, performancePeriod)
         : isAttendanceDelayQuestion(message) ? await replyWithAttendancePolicy(authorization, message)
           : await chatWithAiService(message, {}, conversationId, authorization);
+    const subject = result.degraded && period === undefined ? policyLookupSubject(message) : undefined;
+    if (subject) result = await replyWithPolicyEvidence(authorization, message, subject);
     const { current, row, citations, attachments } = await revalidateChatAuthorization(user, authorization.requestId);
     const proposedAction = await reloadServerProposedAction(current, row);
     const reply = computeProposalReply(proposedAction, period, result.reply);
@@ -1434,6 +1450,7 @@ export async function authorizedChatStream(
   const COALESCE_MAX_CHARS = 120;
   let pendingDeltas: string[] = [];
   let pendingChars = 0;
+  let receivedModelText = false;
   let timer: NodeJS.Timeout | null = null;
   let flushError: unknown = null;
   let flushPromise: Promise<void> = Promise.resolve();
@@ -1526,6 +1543,7 @@ export async function authorizedChatStream(
               if (callbacks.signal?.aborted) {
                 throw new WorkflowError(499, 'CLIENT_CLOSED_REQUEST', 'Yêu cầu đã bị hủy');
               }
+              receivedModelText = true;
               pendingDeltas.push(delta);
               pendingChars += delta.length;
               if (pendingChars >= COALESCE_MAX_CHARS) {
@@ -1539,7 +1557,11 @@ export async function authorizedChatStream(
       } catch (streamErr) {
         await flushPromise.catch(() => {});
         if (flushError) throw flushError;
-        throw streamErr;
+        const canReadEvidence = !receivedModelText && !callbacks.signal?.aborted && period === undefined
+          && streamErr instanceof WorkflowError && ['AI_SERVICE_TIMEOUT', 'AI_SERVICE_UNAVAILABLE', 'LLM_UNAVAILABLE'].includes(streamErr.code);
+        const subject = canReadEvidence ? policyLookupSubject(message) : undefined;
+        if (!subject) throw streamErr;
+        result = await replyWithPolicyEvidence(authorization, message, subject);
       }
     }
 

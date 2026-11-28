@@ -144,6 +144,35 @@ async function collectSseEvents(response) {
   return events;
 }
 
+test('policy lookup returns authorized excerpts when the provider times out before sending text', async () => {
+  upstreamHandler = async (req, res) => {
+    for await (const _chunk of req) { /* wait for the request body */ }
+    if (req.url.endsWith('/stream')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end('event: error\ndata: {"code":"AI_SERVICE_TIMEOUT"}\n\n');
+    } else {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    }
+  };
+
+  const message = 'Quy trình phục vụ chuẩn Guta';
+  const response = await callPost('staff', '/chat/stream', { message, clientMessageId: randomUUID() });
+  const events = await collectSseEvents(response);
+  assert.deepEqual(events.map(({ event }) => event), ['accepted', 'done']);
+  const { turn } = events[1].data;
+  assert.equal(turn.status, 'COMPLETED');
+  assert.match(turn.reply, /Tài liệu hướng dẫn pha chế và phục vụ khách hàng/);
+  assert.deepEqual(turn.citations.map(({ document }) => document), ['Quy trình phục vụ chuẩn Guta']);
+  assert.equal(turn.proposedAction, null);
+
+  const jsonResponse = await callPost('staff', '/chat', { message });
+  const json = await jsonResponse.json();
+  assert.equal(jsonResponse.status, 200);
+  assert.equal(json.decisionSource, 'policy-excerpt');
+  assert.deepEqual(json.citations.map(({ document }) => document), ['Quy trình phục vụ chuẩn Guta']);
+});
+
 // ----------------------------------------------------------------------------
 // 1. Partial chunk while upstream open
 // ----------------------------------------------------------------------------
