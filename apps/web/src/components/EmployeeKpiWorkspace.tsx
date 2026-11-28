@@ -10,6 +10,7 @@ export function EmployeeKpiWorkspace({ performance, legacy, onOpenWork }: {
 }) {
   const { can } = useAuthorization();
   const [revision, setRevision] = useState(0);
+  const [showLegacyReview, setShowLegacyReview] = useState(false);
   const [period, setPeriod] = useState(() => {
     try {
       const link = JSON.parse(sessionStorage.getItem('performance-kpi-navigation') ?? 'null');
@@ -31,7 +32,10 @@ export function EmployeeKpiWorkspace({ performance, legacy, onOpenWork }: {
       ? <PerformanceKpiView key={period + ':' + revision} selectedPeriod={period} onOpenWork={onOpenWork} />
       : <p role="status">HR cần cấp quyền KPI hiệu suất theo bằng chứng cho tài khoản này.</p>}
     {performance && can('performance_kpi.policy_manage') &&
-      <PerformanceMigrationQueue period={period} onConverted={() => setRevision(value => value + 1)} />}
+      <details className="pf-card" onToggle={event => setShowLegacyReview(event.currentTarget.open)}>
+        <summary>Hồ sơ cũ cần xác minh</summary>
+        {showLegacyReview && <PerformanceMigrationQueue period={period} onConverted={() => setRevision(value => value + 1)} />}
+      </details>}
     {legacy && <PerformanceHistory key={period} period={period} />}
   </section>;
 }

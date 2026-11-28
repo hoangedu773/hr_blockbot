@@ -137,6 +137,61 @@ test('missing read grants remains deny-by-default', async () => {
   }
 });
 
+test('overview projects bounded metadata without loading nested evidence or audit histories', async () => {
+  const inserted = await insertSnapshot(fixture.actors.aom, fixture.stores[0]);
+  await EvaluationModel.collection.updateOne({ _id: inserted }, {
+    $set: { 'performanceSnapshot.history': [{ deliberatelyInvalidHeavyHistory: 'x'.repeat(1024 * 1024) }] },
+  });
+  const original = EvaluationModel.collection.find;
+  const observed = [];
+  const probe = mock.method(EvaluationModel.collection, 'find', function (filter, options) {
+    observed.push(options.projection);
+    return original.call(this, filter, options);
+  });
+  try {
+    const overview = await E.performanceOverview(await fixture.principal('hr'), period);
+    assert.ok(overview.evaluations.some(row => row.id === String(inserted)));
+    assert.ok(observed.length);
+    for (const projection of observed) {
+      assert.equal(projection.performanceSnapshot, undefined);
+      assert.equal(projection['performanceSnapshot.id'], 1);
+      assert.equal(Object.keys(projection).some(key => /history|policySnapshot|evidence/.test(key)), false);
+    }
+    for (const row of overview.evaluations) {
+      assert.equal('history' in row, false);
+      assert.equal('policySnapshot' in row, false);
+      assert.equal('criteriaScores' in row, false);
+    }
+  } finally { probe.mock.restore(); await EvaluationModel.collection.deleteOne({ _id: inserted }); }
+});
+
+test('overview retains self and direct-report scope, with summaries matching full dashboards', async () => {
+  for (const principal of [await fixture.principal('hr'), sm, staff]) {
+    const overview = await E.performanceOverview(principal, period);
+    const full = await E.performanceDashboard(principal, period);
+    assert.deepEqual(employeeIds(overview.evaluations), employeeIds(full.evaluations));
+    assert.deepEqual(overview.summary, full.summary);
+  }
+});
+
+test('selected-store dashboard bounds the database query and rejects outside scopes', async () => {
+  const other = await insertSnapshot(fixture.actors.staffB, fixture.stores[1]);
+  const original = EvaluationModel.collection.find;
+  const observed = [];
+  const probe = mock.method(EvaluationModel.collection, 'find', function (filter, options) {
+    observed.push(filter); return original.call(this, filter, options);
+  });
+  try {
+    const selected = await E.performanceDashboard(await fixture.principal('hr'), period, String(fixture.stores[0]._id));
+    assert.ok(selected.evaluations.length);
+    assert.ok(selected.evaluations.every(row => row.storeId === String(fixture.stores[0]._id)));
+    assert.ok(observed.length);
+    assert.ok(observed.every(filter => filter['performanceSnapshot.storeId'] === String(fixture.stores[0]._id)));
+    await assert.rejects(E.performanceDashboard(sm, period, String(fixture.stores[1]._id)), error => error.status === 403);
+    await assert.rejects(E.performanceDashboard(staff, period, String(fixture.stores[0]._id)), error => error.status === 403);
+  } finally { probe.mock.restore(); await EvaluationModel.collection.deleteOne({ _id: other }); }
+});
+
 test('revoking a direct edge still removes the employee from a stale SM principal', async () => {
   await mongoose.connection.collection('management_relations').updateOne({
     managerEmployeeId: fixture.actors.sm.employee._id, employeeId: fixture.actors.staff.employee._id,
@@ -144,4 +199,6 @@ test('revoking a direct edge still removes the employee from a stale SM principa
   const rows = await E.listPerformanceEvaluations(sm, period);
   assert.equal(rows.some(row => row.employeeId === staff.employeeId), false);
   assert.ok(rows.some(row => row.employeeId === sm.employeeId));
+  const overview = await E.performanceOverview(sm, period);
+  assert.equal(overview.evaluations.some(row => row.employeeId === staff.employeeId), false);
 });

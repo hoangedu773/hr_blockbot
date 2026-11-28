@@ -1,5 +1,5 @@
 import { useEffect,useRef,useState } from 'react';
-import { PerformanceDashboardSchema,PerformancePolicyRulesSchema,type PerformanceEvaluation as Evaluation,type PerformanceFramework as Framework,type PerformancePolicy as Policy,type TaskTemplate,type TaskInstance } from '@hr-blockbot/contracts';
+import { PerformanceDashboardSchema,PerformanceOverviewSchema,PerformancePolicyRulesSchema,type PerformanceEvaluation as Evaluation,type PerformanceFramework as Framework,type PerformancePolicy as Policy,type TaskTemplate,type TaskInstance } from '@hr-blockbot/contracts';
 import { useAuthorization } from '../context/useAuthorization';
 import { fetchMe,newClientMessageId } from '../services/api';
 import * as api from '../services/performance-kpi-api';
@@ -51,6 +51,7 @@ export function PerformanceKpiView({ work = false, target, onOpenWork, openRevie
  const {can,summary}=useAuthorization(),hr=!chatEvaluation&&can('performance_kpi.policy_manage'),manager=can('performance_kpi.evaluate'),scope=can('performance_kpi.read_scope');
  const [localPeriod,setPeriod]=useState(() => work ? target?.period ?? new Date(Date.now()+7*3600000).toISOString().slice(0,7) : month()),[tab,setTab]=useState('evaluations'),[data,setData]=useState<ReturnType<typeof PerformanceDashboardSchema.parse>|null>(null),[task,setTask]=useState<TaskInstance|null>(null),[templates,setTemplates]=useState<TaskTemplate[]>([]),[frameworks,setFrameworks]=useState<Framework[]>([]),[policies,setPolicies]=useState<Policy[]>([]),[catalog,setCatalog]=useState<api.PerformanceCatalog>({employees:[],stores:[]}),[me,setMe]=useState<string|null>(null),[reload,setReload]=useState(0),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[explanation,setExplanation]=useState(''),[aiNotes,setAiNotes]=useState('');
  const period=selectedPeriod??localPeriod;
+ const [overview,setOverview]=useState<ReturnType<typeof PerformanceOverviewSchema.parse>|null>(null);
  const [storeId,setStoreId]=useState<string>();
  const [storeFilter,setStoreFilter]=useState<PerformanceStoreFilter>('ALL');
  const [storeOpen,setStoreOpen]=useState(false);
@@ -58,20 +59,21 @@ export function PerformanceKpiView({ work = false, target, onOpenWork, openRevie
  const readableStores=[...new Map([
   ...catalog.stores,
   ...(summary?.stores.filter(store=>store.capabilities.includes('performance_kpi.read_scope')).map(store=>({id:store.id,name:store.name}))??[]),
-  ...(data?.evaluations.map(e=>({id:e.storeId,name:e.storeName}))??[]),
+  ...((overview?.evaluations??data?.evaluations)?.map(e=>({id:e.storeId,name:e.storeName}))??[]),
  ].map(store=>[store.id,store])).values()].sort((a,b)=>a.name.localeCompare(b.name,'vi'));
  const visibleEvaluations=data?.evaluations.filter(e=>(!chatEvaluation||e.id===chatEvaluation.id)
   &&(!storeMode||e.storeId===storeId)
   &&(!storeMode||storeFilter==='ALL'||(storeFilter==='DISPUTED'?disputedEvaluation(e):!['FINAL','CORRECTED'].includes(e.evaluationStatus))));
 
- useEffect(() => { if (data) onEvaluationsLoaded?.(data.period, data.evaluations.length); }, [data, onEvaluationsLoaded]);
+ const periodSummary=overview?.summary??data?.summary;
+ useEffect(() => { const current=overview??data;if(current)onEvaluationsLoaded?.(current.period,current.evaluations.length); }, [data,overview,onEvaluationsLoaded]);
  const [modal,setModal]=useState<Modal|null>(null),[v,setV]=useState<any>({}),[content,setContent]=useState<any>(null),[scores,setScores]=useState<any[]>([]),dialog=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLElement|null>(null),cachedCommand=useRef<{key:string;id:string}|null>(null);
  const authority=JSON.stringify(summary),names=Object.fromEntries([...catalog.employees.map(e=>[e.id,e.name]),...(data?.evaluations.map(e=>[e.employeeId,e.employeeName])??[])]);
  useEffect(()=>{setStoreId(undefined);setStoreFilter('ALL');setStoreOpen(false);},[period,authority]);
  useEffect(()=>{let live=true;void fetchMe().then(r=>{if(live)setMe(r.employeeId??null);}).catch(()=>{});return()=>{live=false;};},[authority]);
  useEffect(()=>{
   let live=true;
-  setLoading(true);setData(null);setError('');setModal(null);setExplanation('');setAiNotes('');
+  setLoading(true);setData(null);setOverview(null);setError('');setModal(null);setExplanation('');setAiNotes('');
   const load=async()=>{
    if(work&&target){
     const [task,people]=await Promise.all([
@@ -80,15 +82,17 @@ export function PerformanceKpiView({ work = false, target, onOpenWork, openRevie
     ]);
     if(live){setTask(task);if(people)setCatalog(people);}
    }else{
-    const [dashboard,people,molds,frameworks,policies]=await Promise.all([
-     api.performanceDashboard(period),
+    const [dashboard,storeOverview,people,molds,frameworks,policies]=await Promise.all([
+     storeMode?(storeId?api.performanceDashboard(period,storeId):null):api.performanceDashboard(period),
+     storeMode?api.performanceOverview(period):null,
      hr?api.performanceCatalog():null,
      hr?api.performanceTemplates():null,
      hr?api.performanceFrameworks():null,
      hr?api.performancePolicies(period):null,
     ]);
     if(live){
-     setData(PerformanceDashboardSchema.parse(dashboard));
+     setData(dashboard?PerformanceDashboardSchema.parse(dashboard):null);
+     setOverview(storeOverview?PerformanceOverviewSchema.parse(storeOverview):null);
      if(people)setCatalog(people);if(molds)setTemplates(molds.items);
      if(frameworks)setFrameworks(frameworks.items);if(policies)setPolicies(policies.items);
     }
@@ -96,7 +100,17 @@ export function PerformanceKpiView({ work = false, target, onOpenWork, openRevie
   };
   void load().catch(e=>{if(live)setError(e instanceof Error?e.message:'Chưa tải được dữ liệu.');}).finally(()=>{if(live)setLoading(false);});
   return()=>{live=false;};
- },[period,reload,authority,work,target?.id]);
+ },[period,reload,authority,work,target?.id,storeMode,storeId]);
+ useEffect(()=>{
+  if(!storeMode||!overview||!me)return;
+  try{
+   const link=JSON.parse(sessionStorage.getItem('performance-kpi-navigation')??'null');
+   if(!link)return;
+   const row=overview.evaluations.find(e=>e.id===link.id);
+   if(row){setStoreId(row.storeId);setStoreFilter('ALL');}
+   else{sessionStorage.removeItem('performance-kpi-navigation');setError('Hồ sơ không còn trong phạm vi được xem.');}
+  }catch{sessionStorage.removeItem('performance-kpi-navigation');}
+ },[overview,me,storeMode]);
  useEffect(()=>{if(modal&&!dialog.current?.open)dialog.current?.showModal();if(!modal&&dialog.current?.open)dialog.current.close();},[modal]);
  useEffect(()=>{
   if(!data||!me||work)return;
@@ -158,8 +172,8 @@ export function PerformanceKpiView({ work = false, target, onOpenWork, openRevie
  {error&&<p role="alert" className="pf-alert pf-error">{error}</p>}{notice&&<p role="status" className="pf-alert">{notice}</p>}
  {!work&&<PerformanceNotifications key={authority} reload={reload} work={false}/>}
  {loading?<p role="status">{work?'Đang tải công việc…':'Đang tải dữ liệu đánh giá…'}</p>:<>
- {!work&&tab==='evaluations'&&<>{data&&hr&&<div className="pf-grid">{[['Đã mở',data.summary.total],['Điểm chính thức',data.summary.final],['Đang tranh chấp',data.summary.disputed],['Chưa đủ dữ liệu',data.summary.insufficient],['Điểm trung bình đã chốt',num(data.summary.average)]].map(([name,value])=><article className="pf-card" key={name}><small>{name}</small><p className="pf-score">{value}</p></article>)}</div>}{hr&&<div className="pf-actions"><button type="button" disabled={busy} onClick={()=>setStoreOpen(true)}>Mở kỳ cho cửa hàng</button>{button('Đóng kỳ hành chính',{kind:'close'})}</div>}
- {storeMode&&!storeId&&data&&<PerformanceStoreOverview stores={readableStores} evaluations={data.evaluations} filter={storeFilter} onFilter={setStoreFilter} onSelect={setStoreId}/>}
+ {!work&&tab==='evaluations'&&<>{periodSummary&&hr&&<div className="pf-grid">{[['Đã mở',periodSummary.total],['Điểm chính thức',periodSummary.final],['Đang tranh chấp',periodSummary.disputed],['Chưa đủ dữ liệu',periodSummary.insufficient],['Điểm trung bình đã chốt',num(periodSummary.average)]].map(([name,value])=><article className="pf-card" key={name}><small>{name}</small><p className="pf-score">{value}</p></article>)}</div>}{hr&&<div className="pf-actions"><button type="button" disabled={busy} onClick={()=>setStoreOpen(true)}>Mở kỳ cho cửa hàng</button>{button('Đóng kỳ hành chính',{kind:'close'})}</div>}
+ {storeMode&&!storeId&&overview&&<PerformanceStoreOverview stores={readableStores} evaluations={overview.evaluations} filter={storeFilter} onFilter={setStoreFilter} onSelect={setStoreId}/>}
  {storeMode&&storeId&&<div className="pf-card-title pf-store-detail-heading"><div><button type="button" onClick={()=>setStoreId(undefined)}>← Danh sách cửa hàng</button><h3>{readableStores.find(store=>store.id===storeId)?.name??'Cửa hàng'}</h3></div><span>{visibleEvaluations?.length??0} hồ sơ{storeFilter==='DISPUTED'?' đang kiến nghị / khiếu nại':''}</span></div>}
  {(!storeMode||storeId)&&!visibleEvaluations?.length&&<article className="pf-card">Chưa có bản đánh giá phù hợp cho kỳ này trong phạm vi của bạn.</article>}
  {visibleEvaluations?.map(e=><article className="pf-card" key={e.id} aria-label={'Đánh giá '+e.employeeName}><div className="pf-card-title"><div><small>{roleName[e.role]} · {e.storeName}</small><h3>{e.employeeName}</h3></div><span className="pf-badge">{labels[e.evaluationStatus]}</span></div><p className="pf-score">{num(e.finalScore)} <small>/ 100</small></p>{!['FINAL','CORRECTED'].includes(e.evaluationStatus)&&<p>Điểm tạm tính; chưa phải kết quả chính thức.</p>}{e.provisionalReason&&<p className="pf-alert">{e.provisionalReason}</p>}
@@ -174,7 +188,7 @@ export function PerformanceKpiView({ work = false, target, onOpenWork, openRevie
  {!work&&tab==='policies'&&hr&&<><div className="pf-actions">{button('Tạo bộ tiêu chí',{kind:'framework'})}{button('Công bố chính sách kỳ',{kind:'policy'})}{button('Tạo mẫu nhiệm vụ',{kind:'template'})}</div><h2>Bộ tiêu chí theo vai trò</h2>{frameworks.map(f=><article className="pf-card" key={f.id}><h3>{roleName[f.content.role]} · {labels[f.status]}</h3><p>Hiệu lực {f.content.effectiveFrom}{f.content.effectiveTo?' đến '+f.content.effectiveTo:''}</p><ul>{f.content.criteria.map(c=><li key={c.code}>{c.name}: {c.weightPercent}%</li>)}</ul>{f.status==='DRAFT'&&button('Công bố bộ tiêu chí',{kind:'framework-publish',f})}</article>)}<h2>Chính sách kỳ {period}</h2>{policies.map(p=><article className="pf-card" key={p.id}><h3>{roleName[p.role]} · {labels[p.status]}</h3><p>Độ phủ tối thiểu {p.policy.minDataCoveragePercent}%, tối thiểu 3 tiêu chí. Kiến nghị {p.policy.reconsiderationWindowWorkingDays} ngày làm việc; phản hồi {p.policy.evaluatorResponseWorkingDays} ngày; khiếu nại {p.policy.appealWindowWorkingDays} ngày.</p></article>)}<h2>Mẫu nhiệm vụ</h2>{templates.map(t=><article className="pf-card" key={t.id}><h3>{t.content.name} · {t.proposalStoreId&&t.status==='DRAFT'?'Chờ HR duyệt':labels[t.status]}</h3>{t.proposalStoreId&&<p>Cửa hàng: {catalog.stores.find(s=>s.id===t.proposalStoreId)?.name??'Theo phạm vi đề xuất'}</p>}<p>{t.content.steps.map(s=>s.name+' ('+s.progressWeightPercent+'%)').join(' → ')}</p><p>{t.content.qualityCriteria.map(q=>q.name+' '+q.maxScore+' điểm').join(' · ')}</p>{t.proposalStoreId&&<details><summary>Nội dung thang chấm và bằng chứng</summary>{t.content.qualityCriteria.map(q=><p key={q.code}>{q.name}: {q.maxScore} điểm. {q.description}</p>)}{t.content.requiredEvidence.map(e=><p key={e.code}>{e.name}{e.required?' (bắt buộc)':''}</p>)}{t.status==='ARCHIVED'&&<p>{t.history[t.history.length-1]?.reason}</p>}</details>}{t.status==='DRAFT'&&<div className="pf-actions">{button('Công bố mẫu nhiệm vụ',{kind:'template-publish',template:t})}{t.proposalStoreId&&button('Từ chối đề xuất',{kind:'template-reject',template:t})}</div>}</article>)}</>}
  {explanation&&<article className="pf-card"><h2>Giải thích từ dữ liệu đã lưu</h2><div className="pf-explanation">{explanation}</div><button type="button" onClick={()=>setExplanation('')}>Đóng giải thích</button></article>}{aiNotes&&<article className="pf-card"><h2>AI tư vấn đối chiếu</h2><div className="pf-explanation">{aiNotes}</div></article>}
  </>}
- {storeOpen&&hr&&<PerformanceStoreOpenDialog period={period} stores={readableStores} evaluations={data?.evaluations??[]} canReadLegacy={can('kpi.read_department')} onOpened={()=>setReload(value=>value+1)} onClose={()=>setStoreOpen(false)}/>}
+ {storeOpen&&hr&&<PerformanceStoreOpenDialog period={period} stores={readableStores} evaluations={overview?.evaluations??data?.evaluations??[]} canReadLegacy={can('kpi.read_department')} onOpened={()=>setReload(value=>value+1)} onClose={()=>setStoreOpen(false)}/>}
  <dialog className="pf-dialog" ref={dialog} onCancel={e=>{e.stopPropagation();if(busy)e.preventDefault();else close();}} onClose={()=>{if(!busy)setModal(null);}} aria-labelledby="pf-dialog-title">{modal&&<form onSubmit={e=>{e.preventDefault();void submit();}}><div className="pf-card-title"><h2 id="pf-dialog-title">{({framework:'Tạo bộ tiêu chí',template:'Tạo mẫu nhiệm vụ',policy:'Công bố chính sách',close:'Đóng kỳ hành chính','manager-score':'Chấm điểm theo tiêu chí','self-review':'Tự nhận xét',finalize:'Công bố kết quả',reconsideration:'Kiến nghị xem xét lại',appeal:'Khiếu nại độc lập',correct:'Điều chỉnh sau chốt','appeal-decision':'Xử lý khiếu nại','reconsideration-response':'Phản hồi kiến nghị','template-publish':'Công bố mẫu nhiệm vụ','template-reject':'Từ chối đề xuất mẫu'} as Record<string,string>)[modal.kind]??'Xác nhận thao tác'}</h2><button type="button" disabled={busy} onClick={close}>Đóng</button></div>{error&&<p role="alert" className="pf-alert pf-error">{error}</p>}
  {adminEditor}
  {modal.kind==='template'&&content&&<><label>Mã mẫu<select value={content.code} onChange={e=>setContent({...content,code:e.target.value})}>{[['INVENTORY','Kiểm kê'],['SHIFT_HANDOVER','Bàn giao ca'],['CLEANING','Vệ sinh'],['CUSTOMER_SERVICE','Phục vụ khách']].map(([c,n])=><option key={c} value={c}>{n}</option>)}</select></label><label>Tên mẫu<input required value={content.name} onChange={e=>setContent({...content,name:e.target.value})}/></label>{content.steps.map((s:any,i:number)=><fieldset key={s.code}><legend>Bước {i+1}</legend><label>Tên bước<input value={s.name} required onChange={e=>setContent({...content,steps:content.steps.map((r:any,j:number)=>j===i?{...r,name:e.target.value}:r)})}/></label><label>Trọng số tiến độ (%)<input type="number" min={0} max={100} required value={s.progressWeightPercent} onChange={e=>setContent({...content,steps:content.steps.map((r:any,j:number)=>j===i?{...r,progressWeightPercent:Number(e.target.value)}:r)})}/></label></fieldset>)}<button type="button" onClick={()=>setContent({...content,steps:[...content.steps,{code:'step_'+content.steps.length,name:'Bước bổ sung',progressWeightPercent:0,required:true}]})}>Thêm bước</button>{content.qualityCriteria.map((q:any,i:number)=><label key={q.code}>{q.name} · điểm tối đa<input type="number" min={1} max={100} value={q.maxScore} onChange={e=>setContent({...content,qualityCriteria:content.qualityCriteria.map((r:any,j:number)=>j===i?{...r,maxScore:Number(e.target.value)}:r)})}/></label>)}<p>Tổng bước: {content.steps.reduce((s:number,r:any)=>s+r.progressWeightPercent,0)}%; tổng rubric: {content.qualityCriteria.reduce((s:number,r:any)=>s+r.maxScore,0)} điểm. Cả hai cần bằng 100.</p><label>Hiệu lực từ tháng<input type="month" value={content.effectiveFrom} required onChange={e=>setContent({...content,effectiveFrom:e.target.value})}/></label></>}

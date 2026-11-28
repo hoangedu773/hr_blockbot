@@ -20,15 +20,20 @@ export async function openPerformancePeriod(user:User,period:string,body:any){C.
  }
  const policy=await pupdate(Policy,C.PerformancePolicySchema,p,{status:'OPEN',openedAt:p.openedAt??nowIso()},u,'PERIOD_OPENED',input);return {policy,evaluations:records};});}
 async function findEvaluator(employeeId:string,storeId:string,role:string){const edges=await mongoose.connection.collection('management_relations').find({employeeId:oid(employeeId),storeId:oid(storeId)}).limit(101).toArray();if(edges.length>100)pfail('RESPONSIBILITY_CONFLICT','Có quá nhiều quan hệ cần xác minh.');const eligible=[];for(const edge of edges){const managerId=String(edge.managerEmployeeId);if(!await directEdge(managerId,employeeId,storeId))continue;const users=await mongoose.connection.collection('users').find({employeeId:oid(managerId),status:'active','authorization.profile':role==='SM'?'am':'sm'}).limit(2).toArray();if(users.length===1)eligible.push(managerId);}if(new Set(eligible).size!==1)pfail('REPORTING_RELATION_REQUIRED','Cần đúng một người quản lý trực tiếp đã phê duyệt.',403);return eligible[0];}
-async function listPerformanceEvaluationsInternal(u:User,period:string){
+function evaluationReadFilter(u:User,period:string,storeId?:string){
  const readable:Record<string,unknown>[]=[];
  if(u.employeeId&&hasCapability(u,'performance_kpi.read_self'))readable.push({'performanceSnapshot.employeeId':u.employeeId});
  const storeIds=hasCapability(u,'performance_kpi.read_scope')?allowedStoreIds(u,'performance_kpi.read_scope'):[];
  if(storeIds.length)readable.push({'performanceSnapshot.storeId':{$in:storeIds}});
- if(!readable.length)return [];
+ if(storeId){C.PerformanceId.parse(storeId);if(!storeIds.includes(storeId))pfail('RBAC_DENIED','Cửa hàng không thuộc phạm vi KPI được cấp.',403);}
+ if(!readable.length)return null;
+ return {period,frameworkVersion:{$gte:2},$or:readable,...(storeId?{'performanceSnapshot.storeId':storeId}:{})};
+}
+async function listPerformanceEvaluationsInternal(u:User,period:string,storeId?:string){
+ const filter=evaluationReadFilter(u,period,storeId);if(!filter)return [];
  // Bound the database read before parsing audit-heavy snapshots. Per-row checks
  // still enforce direct management, reporting restrictions and current grants.
- const rows:any[]=await Evaluation.find({period,frameworkVersion:{$gte:2},$or:readable})
+ const rows:any[]=await Evaluation.find(filter)
   .select({performanceSnapshot:1,_id:0}).limit(5001).lean();
  if(rows.length>5000)pfail('DATA_INSUFFICIENT','Danh sách vượt giới hạn kiểm tra.');
  const result:C.PerformanceEvaluation[]=[];
@@ -74,4 +79,36 @@ function manualInputs(e:C.PerformanceEvaluation){return e.criteriaScores.filter(
 function validateDisputeRefs(e:C.PerformanceEvaluation,input:any){if(input.criterionCodes.some((code:string)=>!e.criteriaScores.some(c=>c.code===code))||input.taskIds.some((id:string)=>!e.taskBreakdown.some(t=>t.taskId===id)))pfail('RUBRIC_INVALID','Kiến nghị phải dẫn đúng tiêu chí/nhiệm vụ của KPI này.');}
 function newDispute(e:C.PerformanceEvaluation,u:User,input:any,at:string,days:number){return {id:pid(e.id+':dispute:'+input.clientRequestId),requestedByEmployeeId:u.employeeId,reason:input.reason,evidenceRefs:input.evidenceRefs,criterionCodes:input.criterionCodes,taskIds:input.taskIds,status:'REQUESTED',requestedAt:at,responseDeadlineAt:addWorkingDays(new Date(at),days).toISOString(),response:null,responseReason:null,beforeScore:e.finalScore,afterScore:null,respondedAt:null,reviewerEmployeeId:null,reviewerRole:null,decisionDeadlineAt:null,decidedAt:null,escalationLevel:0};}
 async function appealReviewer(u:User,e:C.PerformanceEvaluation){if(u.employeeId===e.employeeId||u.employeeId===e.evaluatorEmployeeId)pfail('APPEAL_CONFLICT','Khiếu nại cần người độc lập với người chấm/người bị khiếu nại.',403);requireCapability(u,'performance_kpi.appeal_review',resourceScope(u,{storeId:e.storeId,storeMappingRef:'performance-kpi',employeeId:e.employeeId}));if(profile(u)==='hr')return;if(e.role==='SM'||(e.appeal?.escalationLevel??0)>=2)pfail('APPEAL_CONFLICT','Khiếu nại này cần HR độc lập.',403);if(!await directEdge(u.employeeId!,e.evaluatorEmployeeId,e.storeId))pfail('REPORTING_RELATION_REQUIRED','Cần AM quản lý độc lập đúng phạm vi.',403);}
-export async function performanceDashboard(user:User,period:string){C.PerformanceMonth.parse(period);const u=await pfresh(user),evaluations=await listPerformanceEvaluationsInternal(u,period),policies=profile(u)==='hr'?(await Policy.find({period}).lean()).map(r=>pdto(C.PerformancePolicySchema,r)):[];const final=evaluations.filter(e=>['FINAL','CORRECTED'].includes(e.evaluationStatus)&&e.finalScore!==null),count=evaluations.length;return C.PerformanceDashboardSchema.parse({period,evaluations,policies,summary:{total:count,provisional:evaluations.filter(e=>e.evaluationStatus==='PROVISIONAL').length,disputed:evaluations.filter(e=>e.evaluationStatus==='PENDING_DISPUTE').length,final:final.length,insufficient:evaluations.filter(e=>e.dataStatus==='INSUFFICIENT_DATA').length,average:final.length?roundScore(final.reduce((s,e)=>s+e.finalScore!,0)/final.length):null,distribution:[{label:'Dưới 50',count:final.filter(e=>e.finalScore!<50).length},{label:'50 đến dưới 80',count:final.filter(e=>e.finalScore!>=50&&e.finalScore!<80).length},{label:'Từ 80',count:final.filter(e=>e.finalScore!>=80).length}],reconsiderationRatePercent:count?roundScore(evaluations.filter(e=>e.reconsideration).length/count*100):0,appealRatePercent:count?roundScore(evaluations.filter(e=>e.appeal).length/count*100):0}});}
+function performanceSummary(evaluations:C.PerformanceEvaluationOverview[]){
+ const final=evaluations.filter(e=>['FINAL','CORRECTED'].includes(e.evaluationStatus)&&e.finalScore!==null),count=evaluations.length;
+ return {total:count,provisional:evaluations.filter(e=>e.evaluationStatus==='PROVISIONAL').length,
+  disputed:evaluations.filter(e=>e.evaluationStatus==='PENDING_DISPUTE'||['REQUESTED','IN_REVIEW','RETURNED'].includes(e.appealStatus??'')).length,
+  final:final.length,insufficient:evaluations.filter(e=>e.dataStatus==='INSUFFICIENT_DATA').length,
+  average:final.length?roundScore(final.reduce((sum,e)=>sum+e.finalScore!,0)/final.length):null,
+  distribution:[{label:'Dưới 50',count:final.filter(e=>e.finalScore!<50).length},{label:'50 đến dưới 80',count:final.filter(e=>e.finalScore!>=50&&e.finalScore!<80).length},{label:'Từ 80',count:final.filter(e=>e.finalScore!>=80).length}],
+  reconsiderationRatePercent:count?roundScore(evaluations.filter(e=>e.reconsiderationStatus).length/count*100):0,
+  appealRatePercent:count?roundScore(evaluations.filter(e=>e.appealStatus).length/count*100):0};
+}
+function evaluationOverview(e:C.PerformanceEvaluation){
+ const {id,employeeId,employeeName,storeId,storeName,period,role,evaluatorEmployeeId,evaluationStatus,dataStatus,finalScore,version}=e;
+ return C.PerformanceEvaluationOverviewSchema.parse({id,employeeId,employeeName,storeId,storeName,period,role,evaluatorEmployeeId,evaluationStatus,dataStatus,finalScore,version,reconsiderationStatus:e.reconsideration?.status??null,appealStatus:e.appeal?.status??null});
+}
+export async function performanceOverview(user:User,period:string){
+ C.PerformanceMonth.parse(period);const u=await pfresh(user),filter=evaluationReadFilter(u,period);
+ if(!filter)return C.PerformanceOverviewSchema.parse({period,evaluations:[],summary:performanceSummary([])});
+ const keys=['id','employeeId','employeeName','storeId','storeName','period','role','evaluatorEmployeeId','evaluationStatus','dataStatus','finalScore','version','reconsideration.status','appeal.status'];
+ const projection=Object.fromEntries(keys.map(key=>['performanceSnapshot.'+key,1]));
+ const rows:any[]=await Evaluation.find(filter).select({...projection,_id:0}).limit(5001).lean();
+ if(rows.length>5000)pfail('DATA_INSUFFICIENT','Danh sách vượt giới hạn kiểm tra.');
+ const evaluations:C.PerformanceEvaluationOverview[]=[];
+ for(const row of rows){const {reconsideration,appeal,...metadata}=row.performanceSnapshot??{};
+  const e=C.PerformanceEvaluationOverviewSchema.parse({...metadata,reconsiderationStatus:reconsideration?.status??null,appealStatus:appeal?.status??null});
+  try{await scopedRead(u,e.employeeId,e.storeId);evaluations.push(e);}catch(error:any){if(error.status!==403)throw error;}
+ }
+ return C.PerformanceOverviewSchema.parse({period,evaluations,summary:performanceSummary(evaluations)});
+}
+export async function performanceDashboard(user:User,period:string,storeId?:string){
+ C.PerformanceMonth.parse(period);const u=await pfresh(user),evaluations=await listPerformanceEvaluationsInternal(u,period,storeId),
+  policies=profile(u)==='hr'?(await Policy.find({period}).lean()).map(row=>pdto(C.PerformancePolicySchema,row)):[];
+ return C.PerformanceDashboardSchema.parse({period,evaluations,policies,summary:performanceSummary(evaluations.map(evaluationOverview))});
+}

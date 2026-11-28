@@ -1,13 +1,13 @@
-import type { PerformanceEvaluation } from '@hr-blockbot/contracts';
+import type { PerformanceEvaluation, PerformanceEvaluationOverview } from '@hr-blockbot/contracts';
 import { performanceNumber } from './TaskDetailView';
 
 export type PerformanceStoreFilter = 'ALL' | 'PENDING' | 'DISPUTED';
-export const disputedEvaluation = (evaluation: PerformanceEvaluation) => evaluation.evaluationStatus === 'PENDING_DISPUTE'
-  || !!evaluation.appeal && ['REQUESTED', 'IN_REVIEW', 'RETURNED'].includes(evaluation.appeal.status);
+export const disputedEvaluation = (evaluation: Pick<PerformanceEvaluation, 'evaluationStatus'> & { appeal?: { status: string } | null; appealStatus?: string | null }) => evaluation.evaluationStatus === 'PENDING_DISPUTE'
+  || ['REQUESTED', 'IN_REVIEW', 'RETURNED'].includes(evaluation.appealStatus ?? evaluation.appeal?.status ?? '');
 
 export function PerformanceStoreOverview({ stores, evaluations, filter, onFilter, onSelect }: {
   stores: { id: string; name: string }[];
-  evaluations: PerformanceEvaluation[];
+  evaluations: PerformanceEvaluationOverview[];
   filter: PerformanceStoreFilter;
   onFilter: (filter: PerformanceStoreFilter) => void;
   onSelect: (id: string) => void;

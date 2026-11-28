@@ -11,7 +11,7 @@ const roleNames = { STAFF: 'Nhân viên', PTCH: 'Phụ trách cửa hàng', SM: 
 export function PerformanceStoreOpenDialog({ period, stores, evaluations, canReadLegacy, onOpened, onClose }: {
   period: string;
   stores: Store[];
-  evaluations: PerformanceEvaluation[];
+  evaluations: Pick<PerformanceEvaluation, 'employeeId'>[];
   canReadLegacy: boolean;
   onOpened: () => void;
   onClose: () => void;
@@ -101,7 +101,7 @@ export function PerformanceStoreOpenDialog({ period, stores, evaluations, canRea
           } catch {
             // An interrupted batch may have persisted some employee records.
             // Recover from the current dashboard and retry only missing IDs.
-            const fresh = await api.performanceDashboard(period);
+            const fresh = await api.performanceOverview(period);
             fresh.evaluations.forEach(evaluation => known.add(evaluation.employeeId));
             for (const employee of batch.filter(employee => !known.has(employee.id))) {
               try { await openGroup([employee]); }

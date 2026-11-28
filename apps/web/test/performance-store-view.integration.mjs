@@ -25,7 +25,7 @@ const { createApp } = await import('../../api/dist/app.js');
 const { performanceFixture, cmd, ev, manualScores } = await import('../../api/test/helpers/performance-kpi-fixture.mjs');
 const E = await import('../../api/dist/services/performance-kpi-evaluation.service.js');
 let web, api, browser;
-const contexts = [], errors = [];
+const contexts = [], errors = [], reads = [];
 const settle = async page => {
   await page.locator('.pf-view').waitFor();
   await page.locator('.pf-view').getByRole('status').filter({ hasText: /Đang tải (dữ liệu đánh giá|công việc)/ }).waitFor({ state: 'hidden' });
@@ -78,6 +78,12 @@ try {
       return url.origin === origin ? route.continue() : route.fulfill({ status: 200, body: '' });
     });
     const page = await context.newPage();
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (request.method() === 'GET' && url.pathname.startsWith('/api/performance-kpi/')) {
+        reads.push({ profile, path: url.pathname, period: url.searchParams.get('period'), storeId: url.searchParams.get('storeId') });
+      }
+    });
     pages[profile] = page;
     page.setDefaultTimeout(15000);
     page.on('pageerror', error => errors.push(error.message));
@@ -96,6 +102,9 @@ try {
   const storeA = () => hr.getByRole('article', { name: 'KPI cửa hàng AUTHZ V1 store A', exact: true });
   await storeA().waitFor();
   assert.equal(await hr.getByRole('article', { name: /^Đánh giá / }).count(), 0, 'Managers start at store overview');
+  assert.ok(reads.some(read => read.profile === 'hr' && read.path.endsWith('/overview')), 'HR uses the bounded overview');
+  assert.equal(reads.some(read => ['hr', 'sm'].includes(read.profile) && read.path.endsWith('/dashboard') && !read.storeId), false, 'Managers never load all-store audit snapshots to draw the initial overview');
+  assert.equal(await hr.getByRole('region', { name: 'Hồ sơ cần HR xác minh', exact: true }).count(), 0, 'Old migration tools are closed by default');
   await hr.getByRole('button', { name: 'Mở kỳ cho cửa hàng', exact: true }).click();
   let dialog = hr.getByRole('dialog', { name: 'Mở kỳ cho cửa hàng · 11/2026', exact: true });
   await dialog.getByLabel('Tất cả cửa hàng (2)', { exact: true }).waitFor();
@@ -114,7 +123,9 @@ try {
   await dialog.getByRole('button', { name: 'Đóng', exact: true }).click();
   await settle(hr);
   await storeA().getByRole('button', { name: 'Xem nhân viên', exact: true }).click();
+  await hr.getByRole('article', { name: 'Đánh giá Isolated V1 staff', exact: true }).waitFor();
   assert.equal(await hr.getByRole('article', { name: /^Đánh giá / }).count(), 3);
+  assert.ok(reads.some(read => read.profile === 'hr' && read.path.endsWith('/dashboard') && read.storeId === String(f.stores[0]._id)), 'Full evidence loads only for the selected store');
   await refresh(sm);
   await sm.getByRole('article', { name: 'KPI cửa hàng AUTHZ V1 store A', exact: true }).getByRole('button', { name: 'Xem nhân viên', exact: true }).click();
   const staffCard = () => sm.getByRole('article', { name: 'Đánh giá Isolated V1 staff', exact: true });
@@ -146,6 +157,7 @@ try {
   await hr.getByRole('button', { name: 'Kiến nghị / khiếu nại (1)', exact: true }).click();
   assert.equal(await hr.locator('.pf-store-card').count(), 1, 'Dispute filter retains only the affected store');
   await storeA().getByRole('button', { name: 'Xem nhân viên', exact: true }).click();
+  await hr.getByRole('article', { name: 'Đánh giá Isolated V1 staff', exact: true }).waitFor();
   assert.equal(await hr.getByRole('article', { name: /^Đánh giá / }).count(), 1, 'Drill-down retains the dispute filter');
   await hr.getByRole('article', { name: 'Đánh giá Isolated V1 staff', exact: true }).getByRole('button', { name: 'Xử lý khiếu nại', exact: true }).click();
   await hr.getByRole('dialog').getByText('Xử lý khiếu nại', { exact: true }).waitFor();

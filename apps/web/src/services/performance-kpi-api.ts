@@ -1,8 +1,9 @@
-import type { F4Suggestions, PerformanceDashboardSchema,PerformanceFramework,PerformancePolicy,PerformanceEvaluation,TaskInstance,TaskTemplate,PerformanceExplainSchema,TaskStructureSuggestionSchema,PerformanceAiSummarySchema } from '@hr-blockbot/contracts';
+import type { F4Suggestions, PerformanceDashboardSchema,PerformanceOverviewSchema,PerformanceFramework,PerformancePolicy,PerformanceEvaluation,TaskInstance,TaskTemplate,PerformanceExplainSchema,TaskStructureSuggestionSchema,PerformanceAiSummarySchema } from '@hr-blockbot/contracts';
 import { requestJson } from './api';
 export type PerformanceCatalog={employees:{id:string;name:string;role:'STAFF'|'PTCH'|'SM';storeId:string;storeName:string}[];stores:{id:string;name:string}[]};
 export const performanceConfig=()=>requestJson<{enabled:boolean}>('/performance-kpi/config');
-export const performanceDashboard=(period:string)=>requestJson<ReturnType<typeof PerformanceDashboardSchema.parse>>('/performance-kpi/dashboard?period='+encodeURIComponent(period));
+export const performanceDashboard=(period:string,storeId?:string)=>requestJson<ReturnType<typeof PerformanceDashboardSchema.parse>>('/performance-kpi/dashboard?period='+encodeURIComponent(period)+(storeId?'&storeId='+encodeURIComponent(storeId):''));
+export const performanceOverview=(period:string)=>requestJson<ReturnType<typeof PerformanceOverviewSchema.parse>>('/performance-kpi/overview?period='+encodeURIComponent(period));
 export const performanceCatalog=()=>requestJson<PerformanceCatalog>('/performance-kpi/catalog');
 export const performanceFrameworks=()=>requestJson<{items:PerformanceFramework[]}>('/performance-kpi/frameworks');
 export const performancePolicies=(period:string)=>requestJson<{items:PerformancePolicy[]}>('/performance-kpi/policies/'+period);
