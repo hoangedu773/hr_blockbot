@@ -94,8 +94,8 @@ function countTerm(tokens: string[], term: string): number {
   return tokens.reduce((count, token) => count + (token === term ? 1 : 0), 0);
 }
 function scoreText(queryTerms: string[], phrase: string, title: string, text: string): number {
-  const titleTokens = termsOf(title), bodyTokens = termsOf(text);
   if (!queryTerms.length) return 0;
+  const titleTokens = termsOf(title), bodyTokens = termsOf(text);
   let score = 0, matched = 0;
   for (const term of queryTerms) {
     const inTitle = countTerm(titleTokens, term), inBody = countTerm(bodyTokens, term);
@@ -133,29 +133,59 @@ function bestChunkMeta(queryTerms: string[], content: unknown, chunks: unknown):
   };
 }
 
-export async function approvedDocuments(user: AuthenticatedUser, query = "") {
+const retrievalFields = { title: 1, version: 1, content: 1, chunks: 1, acl: 1, attachments: 1 } as const;
+
+function retrievalSnapshot(document: Record<string, any>) {
+  return {
+    ...document,
+    ...(Array.isArray(document.chunks) && { chunks: document.chunks.map((chunk: unknown) => {
+      if (!chunk || typeof chunk !== "object" || Array.isArray(chunk)) return chunk;
+      const { embedding: _embedding, ...evidence } = chunk as Record<string, unknown>;
+      return evidence;
+    }) }),
+  };
+}
+
+export async function approvedDocuments(user: AuthenticatedUser, query = "", onStage?: (name: string) => void) {
   if (!hasCapability(user, "policies.read")) return [];
-  const metadata = await mongoose.connection.collection("policies").find({ "acl.reviewStatus": "APPROVED", "acl.allowedProfiles": user.authorization!.profile,
+  const policies = mongoose.connection.collection("policies");
+  onStage?.("policy_acl_read");
+  const metadata = await policies.find({ "acl.reviewStatus": "APPROVED", "acl.allowedProfiles": user.authorization!.profile,
     "acl.classification": { $in: ["operational", "technical"] } }, { projection: { acl: 1 } }).limit(500).toArray();
   const ids = metadata.filter((document) => documentAllowed(user, document)).map((document) => document._id);
   if (!ids.length) return [];
   // Only ACL-approved IDs are allowed into content retrieval. Recheck the ACL
   // from the content snapshot as well, in case it changed between the two reads.
-  const candidates = await mongoose.connection.collection("policies").find({ _id: { $in: ids } },
-    { projection: { title: 1, version: 1, content: 1, chunks: 1, acl: 1, attachments: 1 } }).toArray();
+  onStage?.("policy_candidate_read");
+  const candidates = await policies.aggregate([
+    { $match: { _id: { $in: ids } } },
+    { $project: retrievalFields },
+    { $unset: "chunks.embedding" },
+  ]).toArray();
   // Filter BEFORE text scoring/projection/context/provider. Missing ACL never means public.
   const queryTerms = expand(query);
   const allowed = candidates.filter((document) => documentAllowed(user, document));
+  onStage?.("policy_ranking");
   const scored = allowed.map((document: any) => {
     const best = bestChunkMeta(queryTerms, document.content, document.chunks);
     const enriched = { ...document, __bestArticle: best.article ?? null, __bestScore: best.score ?? null };
     return { document: enriched, text: best.text, score: scoreText(queryTerms, query, String(document.title ?? ""), best.text), article: best.article };
   });
-  if (!queryTerms.length) return scored.slice(0, 5);
-  const positive = scored.filter((row) => row.score > 0).sort((a, b) => b.score - a.score);
-  if (!positive.length) return [];
-  const floor = Math.max(1, positive[0].score * 0.3);
-  return positive.filter((row) => row.score >= floor).slice(0, 5);
+  const positive = queryTerms.length ? scored.filter((row) => row.score > 0).sort((a, b) => b.score - a.score) : scored;
+  const floor = Math.max(1, (positive[0]?.score ?? 0) * 0.3);
+  const ranked = (queryTerms.length ? positive.filter((row) => row.score >= floor) : positive).slice(0, 5);
+  if (!ranked.length) return [];
+  // Load complete data only for the documents we will cite, preserving existing
+  // receipt digests. A concurrent edit or ACL change invalidates the candidate.
+  onStage?.("policy_receipt_read");
+  const full = await policies.find({ _id: { $in: ranked.map(({ document }) => document._id) } }, { projection: retrievalFields }).toArray();
+  const currentById = new Map(full.map((document) => [String(document._id), document]));
+  return ranked.flatMap((row) => {
+    const current = currentById.get(String(row.document._id));
+    if (!current || !documentAllowed(user, current)
+      || documentReceipt(retrievalSnapshot(current)).digest !== documentReceipt(row.document).digest) return [];
+    return [{ ...row, document: { ...current, __bestArticle: row.article, __bestScore: row.document.__bestScore } }];
+  });
 }
 export async function authorizeAttachment(user: AuthenticatedUser, category: string, filename: string): Promise<void> {
   const candidates = await mongoose.connection.collection("policies").find({ "attachments": { $elemMatch: { category, filename } }, "acl.reviewStatus": "APPROVED" },

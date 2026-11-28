@@ -1037,7 +1037,7 @@ export async function executeGatewayTool(token: string, body: unknown,
     directoryReads.push({ digest: digest(result) });
   } else if (tool === "query_policy") {
     stage("policy_retrieval");
-    const rows = await approvedDocuments(user, args.query ?? "");
+    const rows = await approvedDocuments(user, args.query ?? "", stage);
     documents = rows.map(({ document }) => documentReceipt(document));
     result = rows.map(({ document, text }) => ({ documentId: String(document._id), title: String(document.title ?? ""), version: String(document.version ?? ""), text: text.slice(0, 5000) }));
   } else if (tool === "get_my_kpi") {

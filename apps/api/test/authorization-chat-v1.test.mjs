@@ -84,6 +84,28 @@ test('gateway isolates same-department stores for tasks, directory and ACL retri
   assert.equal(documentAllowed(actor, { acl: { reviewStatus: 'APPROVED', approvalRef: 'tier-test', tier: 'T2_OPERATIONAL', classification: 'operational', allowedProfiles: ['staff'], validFrom: new Date(Date.now() - 60000).toISOString(), validUntil: null, revokedAt: null, scopeKind: 'global', storeIds: [] } }), true);
   await assert.rejects(tool('submit_report', { projectId: String(ownProject._id) }), (error) => error.status === 409);
 });
+test('policy ranking ignores legacy vectors and receipts still bind the full stored document', async () => {
+  const collection = mongoose.connection.collection('policies');
+  await collection.updateOne({ _id: allowedDoc }, { $set: { chunks: [
+    'legacy lexical keyword',
+    { article: 'Article 2', text: 'legacy lexical clause', embedding: Array(3072).fill(0.5) },
+  ] } });
+  try {
+    const actor = await principal('staff');
+    const bound = await beginAuthorizedChat(actor);
+    const { result } = await executeGatewayTool(bound.delegationToken, {
+      requestId: bound.requestId, tool: 'query_policy', args: { query: 'legacy lexical' },
+    });
+    const evidence = result.find(({ documentId }) => documentId === String(allowedDoc));
+    assert.match(evidence.text, /legacy lexical keyword/);
+    assert.match(evidence.text, /legacy lexical clause/);
+    await revalidateChatAuthorization(actor, bound.requestId);
+    await collection.updateOne({ _id: allowedDoc }, { $set: { 'chunks.1.embedding.0': 0.1 } });
+    await assert.rejects(revalidateChatAuthorization(actor, bound.requestId));
+  } finally {
+    await collection.updateOne({ _id: allowedDoc }, { $unset: { chunks: '' } });
+  }
+});
 test('attachment ACL is checked independently; no public caching or unclassified file access', async () => {
   const allowed = await request('staff', '/attachments/pdf/isolated.pdf'); assert.equal(allowed.status, 200); assert.equal(allowed.headers.get('Cache-Control'), 'private, no-store');
   assert.equal((await request('staff', '/attachments/pdf/unclassified.pdf')).status, 404);
