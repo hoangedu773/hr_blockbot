@@ -137,9 +137,9 @@ const retrievalFields = { title: 1, version: 1, content: 1, chunks: 1, acl: 1, a
 const candidateBatchSize = 32;
 const candidateParallelism = 4;
 
-function attendanceDelayTerms(query: string): string[] {
+export function isAttendanceDelayQuestion(query: string): boolean {
   const folded = normalizeText(query).normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
-  return /\b(?:di|den|toi) (?:lam )?(?:tre|muon)\b/.test(folded) ? ["trễ", "muộn", "tre", "muon"] : [];
+  return /^(?:cho (?:toi|minh|em) hoi )?(?:neu )?(?:(?:toi|minh|em) )?(?:di|den|toi) (?:lam )?(?:tre|muon)(?: (?:thi sao|co sao khong|co sao k|duoc khong|duoc k|dc ko|dc k|dc khong|co duoc khong|co duoc k|xu ly the nao|phai lam sao|co bi phat khong|bi phat khong))?$/.test(folded);
 }
 
 function retrievalSnapshot(document: Record<string, any>) {
@@ -161,7 +161,7 @@ export async function approvedDocuments(user: AuthenticatedUser, query = "", onS
     "acl.classification": { $in: ["operational", "technical"] } }, { projection: { acl: 1 } }).limit(500).toArray();
   const ids = metadata.filter((document) => documentAllowed(user, document)).map((document) => document._id);
   if (!ids.length) return [];
-  const attendanceTerms = attendanceDelayTerms(query);
+  const attendanceTerms = isAttendanceDelayQuestion(query) ? ["trễ", "muộn", "tre", "muon"] : [];
   const attendanceFilter = attendanceTerms.length ? {
     $or: ["title", "content", "chunks", "chunks.text"].map((field) => ({
       [field]: { $regex: `(?<![\\p{L}\\p{N}])(?:${attendanceTerms.flatMap((term) => [term, term.normalize("NFD")]).join("|")})(?![\\p{L}\\p{N}])`, $options: "i" },

@@ -101,6 +101,17 @@ test('late-arrival questions prioritize timekeeping evidence in Vietnamese with 
       assert.deepEqual(result.map(({ documentId }) => documentId), [String(added.insertedIds[0])]);
       assert.match(result[0].text, /Đi muộn cần báo quản lý/);
     }
+    const start = outbound.length;
+    const json = await request('staff', '/chat', { message: 'tôi đi làm trễ dc k' });
+    assert.equal(json.status, 200);
+    assert.equal(json.body.decisionSource, 'policy-excerpt');
+    assert.match(json.body.reply, /Đi muộn cần báo quản lý/);
+    assert.deepEqual(json.body.citations.map(({ document }) => document), ['Quy định chấm công']);
+    const stream = await request('staff', '/chat/stream', { message: 'toi di lam tre dc k', clientMessageId: randomUUID() });
+    assert.equal(stream.status, 200);
+    assert.match(stream.body, /event: done/);
+    assert.match(stream.body, /Đi muộn cần báo quản lý/);
+    assert.equal(outbound.length, start);
   } finally {
     await collection.deleteMany({ _id: { $in: Object.values(added.insertedIds) } });
   }

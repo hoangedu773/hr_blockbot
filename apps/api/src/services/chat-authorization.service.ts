@@ -20,7 +20,7 @@ import { requireCapability, employeeScopeQuery, allowedStoreIds } from "./author
 import { projectReadScope, visibleProject, WorkflowError, assertProjectWrite, assertExecutionAllowed, objectId } from "./project-workflow.service.js";
 import { withCrmWriter } from "./crm-writer.service.js";
 import { ProjectModel } from "../models/Project.js";
-import { approvedDocuments, documentAllowed, documentReceipt } from "./document-authorization.service.js";
+import { approvedDocuments, documentAllowed, documentReceipt, isAttendanceDelayQuestion } from "./document-authorization.service.js";
 import { chatWithAiService, streamChatWithAiService, type ChatResult } from "./ai-client.service.js";
 import { digest } from "./project-audit.service.js";
 import { EvaluationModel } from "../models/Evaluation.js";
@@ -1164,6 +1164,27 @@ async function replyWithOwnPerformance(authorization: Awaited<ReturnType<typeof 
       : `Kỳ ${period}. ${data.message ?? 'Chưa có kết quả KPI hiệu suất để hiển thị.'}`;
   return { reply, citations: [], attachments: [], proposedAction: null, abstain: false };
 }
+async function replyWithAttendancePolicy(authorization: Awaited<ReturnType<typeof beginAuthorizedChat>>, query: string): Promise<ChatResult> {
+  const { result } = await executeGatewayTool(authorization.delegationToken, {
+    requestId: authorization.requestId, tool: "query_policy", args: { query },
+  });
+  const excerpts = (Array.isArray(result) ? result as Array<{ text: string }> : []).flatMap(({ text }) => {
+    const clean = text.normalize("NFC").replace(/\s+/gu, " ").trim();
+    const match = /(?:^|[^\p{L}\p{N}])(?:trễ|muộn|tre|muon)(?![\p{L}\p{N}])/iu.exec(clean);
+    if (!match) return [];
+    const start = Math.max(0, match.index - 110);
+    const end = Math.min(clean.length, match.index + 240);
+    return [`> ${start ? "…" : ""}${clean.slice(start, end)}${end < clean.length ? "…" : ""}`];
+  });
+  return {
+    reply: excerpts.length
+      ? "Mình tìm thấy các đoạn sau về việc đi trễ hoặc đi muộn:\n\n" + excerpts.join("\n\n")
+      : "Mình chưa tìm thấy quy định về đi trễ trong tài liệu bạn có quyền xem. Bạn có thể hỏi quản lý ca để xác nhận.",
+    citations: [], attachments: [], proposedAction: null, abstain: !excerpts.length,
+    decisionSource: "policy-excerpt",
+  };
+}
+
 export async function revalidateChatAuthorization(user: AuthenticatedUser, requestId: string): Promise<{ current: AuthenticatedUser; row: ChatAuthorizationRequestDoc; citations: { document: string; version: string; score: number; article?: string }[]; attachments: { title: string; type: "pdf" | "image"; url: string; fileName: string }[] }> {
   const row = await receipts().findOne({ _id: requestId, userId: user.userId, securityVersion: user.securityVersion, status: "ACTIVE", expiresAt: { $gt: new Date() } });
   if (!row) throw new WorkflowError(403, "CHAT_REQUEST_UNAVAILABLE", "Request no longer valid");
@@ -1359,7 +1380,8 @@ export async function authorizedChat(user: AuthenticatedUser, message: string, c
     const result: ChatResult = period === null
       ? { reply: "Bạn muốn xem trước kỳ nào? Hãy ghi rõ tháng, ví dụ 11/2026.", citations: [], attachments: [], proposedAction: null, abstain: false }
       : performancePeriod ? await replyWithOwnPerformance(authorization, performancePeriod)
-        : await chatWithAiService(message, {}, conversationId, authorization);
+        : isAttendanceDelayQuestion(message) ? await replyWithAttendancePolicy(authorization, message)
+          : await chatWithAiService(message, {}, conversationId, authorization);
     const { current, row, citations, attachments } = await revalidateChatAuthorization(user, authorization.requestId);
     const proposedAction = await reloadServerProposedAction(current, row);
     const reply = computeProposalReply(proposedAction, period, result.reply);
@@ -1485,6 +1507,8 @@ export async function authorizedChatStream(
       result = { reply: "Bạn muốn xem trước kỳ nào? Hãy ghi rõ tháng, ví dụ 11/2026.", citations: [], attachments: [], proposedAction: null, abstain: false };
     } else if (performancePeriod) {
       result = await replyWithOwnPerformance(authorization, performancePeriod);
+    } else if (isAttendanceDelayQuestion(message)) {
+      result = await replyWithAttendancePolicy(authorization, message);
     } else {
       try {
         result = await streamChatWithAiService(
