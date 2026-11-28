@@ -1168,14 +1168,7 @@ async function replyWithAttendancePolicy(authorization: Awaited<ReturnType<typeo
   const { result } = await executeGatewayTool(authorization.delegationToken, {
     requestId: authorization.requestId, tool: "query_policy", args: { query },
   });
-  const excerpts = (Array.isArray(result) ? result as Array<{ text: string }> : []).flatMap(({ text }) => {
-    const clean = text.normalize("NFC").replace(/\s+/gu, " ").trim();
-    const match = /(?:^|[^\p{L}\p{N}])(?:trễ|muộn|tre|muon)(?![\p{L}\p{N}])/iu.exec(clean);
-    if (!match) return [];
-    const start = Math.max(0, match.index - 110);
-    const end = Math.min(clean.length, match.index + 240);
-    return [`> ${start ? "…" : ""}${clean.slice(start, end)}${end < clean.length ? "…" : ""}`];
-  });
+  const excerpts = (Array.isArray(result) ? result as Array<{ text: string }> : []).map(({ text }) => `> ${text}`);
   return {
     reply: excerpts.length
       ? "Mình tìm thấy các đoạn sau về việc đi trễ hoặc đi muộn:\n\n" + excerpts.join("\n\n")

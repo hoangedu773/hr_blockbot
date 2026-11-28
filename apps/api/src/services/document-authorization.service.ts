@@ -136,6 +136,27 @@ function bestChunkMeta(queryTerms: string[], content: unknown, chunks: unknown):
 const retrievalFields = { title: 1, version: 1, content: 1, chunks: 1, acl: 1, attachments: 1 } as const;
 const candidateBatchSize = 32;
 const candidateParallelism = 4;
+const attendanceDelayEvidence = /(?:^|[^\p{L}\p{N}])(?:(?:đi|di|đến|den|tới|toi|vào|vao)(?:\s+(?:làm|lam|ca))?\s+(?:trễ|muộn|tre|muon)|(?:trễ|muộn|tre|muon)\s+(?:ca|giờ\s+làm|gio\s+lam))(?![\p{L}\p{N}])/iu;
+
+function attendanceExcerpt(text: string) {
+  const clean = text.normalize("NFC").replace(/https?:\/\/[^\s)\]>]+/giu, "").replace(/\s+/gu, " ").trim();
+  const match = attendanceDelayEvidence.exec(clean);
+  if (!match) return "";
+  const start = Math.max(0, match.index - 110);
+  const end = Math.min(clean.length, match.index + 240);
+  return `${start ? "…" : ""}${clean.slice(start, end)}${end < clean.length ? "…" : ""}`;
+}
+
+function bestAttendanceChunk(content: unknown, chunks: unknown) {
+  const items = Array.isArray(chunks) ? [...chunks, content] : [content];
+  for (const chunk of items) {
+    const raw = typeof chunk === "string" ? chunk : chunk?.text;
+    if (typeof raw !== "string") continue;
+    const text = attendanceExcerpt(raw);
+    if (text) return { text, article: typeof chunk?.article === "string" ? chunk.article : null, score: null };
+  }
+  return null;
+}
 
 export function isAttendanceDelayQuestion(query: string): boolean {
   const folded = normalizeText(query).normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
@@ -164,7 +185,7 @@ export async function approvedDocuments(user: AuthenticatedUser, query = "", onS
   const attendanceTerms = isAttendanceDelayQuestion(query) ? ["trễ", "muộn", "tre", "muon"] : [];
   const attendanceFilter = attendanceTerms.length ? {
     $or: ["title", "content", "chunks", "chunks.text"].map((field) => ({
-      [field]: { $regex: `(?<![\\p{L}\\p{N}])(?:${attendanceTerms.flatMap((term) => [term, term.normalize("NFD")]).join("|")})(?![\\p{L}\\p{N}])`, $options: "i" },
+      [field]: { $regex: attendanceDelayEvidence.source, $options: "i" },
     })),
   } : {};
   // Only ACL-approved IDs are allowed into content retrieval. Recheck the ACL
@@ -187,10 +208,13 @@ export async function approvedDocuments(user: AuthenticatedUser, query = "", onS
   const queryTerms = attendanceTerms.length ? attendanceTerms : expand(query);
   const allowed = candidates.filter((document) => documentAllowed(user, document));
   onStage?.("policy_ranking");
-  const scored = allowed.map((document: any) => {
-    const best = bestChunkMeta(queryTerms, document.content, document.chunks);
+  const scored = allowed.flatMap((document: any) => {
+    const best = attendanceTerms.length ? bestAttendanceChunk(document.content, document.chunks)
+      : bestChunkMeta(queryTerms, document.content, document.chunks);
+    if (!best) return [];
     const enriched = { ...document, __bestArticle: best.article ?? null, __bestScore: best.score ?? null };
-    return { document: enriched, text: best.text, score: scoreText(queryTerms, query, String(document.title ?? ""), best.text), article: best.article };
+    const score = scoreText(queryTerms, query, String(document.title ?? ""), best.text);
+    return [{ document: enriched, text: best.text, score: attendanceTerms.length ? Math.max(1, score) : score, article: best.article }];
   });
   const positive = queryTerms.length ? scored.filter((row) => row.score > 0).sort((a, b) => b.score - a.score) : scored;
   const floor = Math.max(1, (positive[0]?.score ?? 0) * 0.3);

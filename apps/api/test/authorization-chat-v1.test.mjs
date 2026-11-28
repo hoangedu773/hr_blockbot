@@ -90,6 +90,7 @@ test('late-arrival questions prioritize timekeeping evidence in Vietnamese with 
   const added = await collection.insertMany([
     { title: 'Quy định chấm công', chunks: [{ article: 'Điều 2', text: 'Đi muộn cần báo quản lý.' }], version: 'fixture', acl },
     { title: 'Tôi đi làm', content: 'Hướng dẫn chuẩn bị ca làm.', version: 'fixture', acl },
+    { title: 'Quy định nộp trễ doanh thu', content: 'Xử lý các trường hợp nộp doanh thu trễ.', version: 'fixture', acl },
   ]);
   try {
     const actor = await principal('staff');
