@@ -3,7 +3,6 @@ import type {
   AuthorizationCapability,
   OperationalScheduleWeek,
   PersonalSchedule,
-  PublishedStoreSchedule,
   ScheduleAssignment,
   ScheduleChange,
   ScheduleRegistration,
@@ -236,7 +235,6 @@ export function useScheduleChat({
             '• Xem lịch cửa hàng & mã ca: “Lịch tuần cửa hàng”, “Lịch cửa hàng Quận 10 tuần này”, “Danh mục ca”'
           );
         }
-        if (!access.stores.length && access.homeStore) lines.push('• Xem lịch đồng nghiệp cùng cửa hàng: “Lịch cửa hàng tuần này”, “Lịch cửa hàng tuần sau”');
         if (access.stores.some((s) => s.canManage)) {
           lines.push(
             '• Quản lý duyệt & công bố lịch (SM/AM): “Duyệt đăng ký ca tuần sau”, “Thêm ca cho nhân viên”, “Duyệt yêu cầu đổi ca”, “Công bố lịch tuần sau”'
@@ -317,27 +315,6 @@ export function useScheduleChat({
       // 3. LỊCH TUẦN CỬA HÀNG (store-week)
       if (intent === 'store-week') {
         if (!store || !store.canRead) {
-          if (access.canReadSelf && access.homeStore) {
-            const published = await requestJson<PublishedStoreSchedule>(`/scheduling/published-week/me?weekStart=${weekStart}`);
-            const lines = [
-              `Lịch cửa hàng của bạn · ${published.storeName}`,
-              `Tuần: ${weekStart} – ${addDays(weekStart, 6)}`,
-            ];
-            if (!published.publishedAt) lines.push('Tuần này chưa công bố lịch. Bạn có thể nhắn “Bảng đăng ký ca” để xem đăng ký của đồng nghiệp.');
-            else {
-              lines.push(`Đã công bố · ${published.assignments.length} ca · Giờ Việt Nam`);
-              for (let i = 0; i < 7; i++) {
-                const date = addDays(weekStart, i);
-                const slots = published.assignments.filter(a => a.date === date)
-                  .sort((a, b) => a.intervals[0].startMinute - b.intervals[0].startMinute || a.employeeName.localeCompare(b.employeeName, 'vi'));
-                lines.push(`\n${formatVietnameseDate(date)}:`);
-                lines.push(...(slots.length ? slots.map(a => `• ${a.employeeName}${a.employeeId === access.employeeId ? ' (Bạn)' : ''} · ${a.shiftCode} · ${formatShiftIntervals(a.intervals)}`) : ['Chưa có ca công bố.']));
-              }
-              if (access.canRequest) lines.push('\nĐể đổi hoặc nhờ nhận ca thay, nhắn “Xin đổi ca” và chọn ca của bạn.');
-            }
-            say(lines.join('\n'));
-            return;
-          }
           say('Tài khoản của bạn chỉ xem được lịch cá nhân. Hãy nhắn “Lịch làm của tôi tuần này”.');
           return;
         }

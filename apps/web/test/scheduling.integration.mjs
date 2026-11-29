@@ -185,10 +185,6 @@ try {
   await chat(manager, 'Xác nhận', /Đã duyệt thành công 4/);
   await chat(manager, `Công bố lịch tuần ${next}`, /Bản xem trước công bố/);
   await chat(manager, 'Xác nhận', /Đã công bố chính thức/);
-  const coworkerReply = await chat(employee, `Lịch cửa hàng tuần ${next}`, /Lịch cửa hàng của bạn/);
-  assert.match(coworkerReply, /Isolated V1 ptch/);
-  assert.match(coworkerReply, /Isolated V1 staff \(Bạn\)/);
-  assert.match(coworkerReply, /SYNTH-NIGHT/);
   const options = await chat(employee, `Đổi ca SYNTH-A ngày ${next} với Isolated V1 ptch`, /Bạn muốn nhận lại ca nào/);
   assert.match(options, /SYNTH-NIGHT/);
   assert.doesNotMatch(options, /SYNTH-A/); // Taking B's Wednesday ca would overlap A's Wednesday ca.

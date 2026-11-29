@@ -16,12 +16,11 @@ import { z } from "zod";
 import type { AuthenticatedUser } from "../middlewares/auth.middleware.js";
 import { getJwtSecret } from "./auth.service.js";
 import { resolvePrincipal } from "./principal.service.js";
-import { AuthorizationDeniedError, requireCapability, employeeScopeQuery, allowedStoreIds } from "./authorization-scope.service.js";
+import { requireCapability, employeeScopeQuery, allowedStoreIds } from "./authorization-scope.service.js";
 import { projectReadScope, visibleProject, WorkflowError, assertProjectWrite, assertExecutionAllowed, objectId } from "./project-workflow.service.js";
 import { withCrmWriter } from "./crm-writer.service.js";
 import { ProjectModel } from "../models/Project.js";
-import { approvedDocuments, documentAllowed, documentReceipt, isAttendanceDelayQuestion, policyLookupSubject, policyReplyExcerpt } from "./document-authorization.service.js";
-import { markdownPreviewQuestion, replyFromMarkdownPreview } from "./markdown-rag-preview.service.js";
+import { approvedDocuments, documentAllowed, documentReceipt } from "./document-authorization.service.js";
 import { chatWithAiService, streamChatWithAiService, type ChatResult } from "./ai-client.service.js";
 import { digest } from "./project-audit.service.js";
 import { EvaluationModel } from "../models/Evaluation.js";
@@ -865,8 +864,7 @@ export async function readDepartmentKpi(user: AuthenticatedUser, resolvedPeriod:
     averageMachineScore: average(published.map((row) => row.machineScore).filter((value) => typeof value === "number")),
     note: "Chỉ số tổng hợp; không trả điểm hay nhận xét của từng nhân viên." };
 }
-export async function executeGatewayTool(token: string, body: unknown,
-  onStage?: (requestId: string, tool: string, stage: string) => void) {
+export async function executeGatewayTool(token: string, body: unknown) {
   const parsed = GatewayToolRequestSchema.safeParse(body);
   if (!parsed.success) throw new WorkflowError(400, "VALIDATION_FAILED", "Tool/arguments are not allowlisted");
   let payload;
@@ -874,15 +872,11 @@ export async function executeGatewayTool(token: string, body: unknown,
   catch { throw new WorkflowError(401, "UNAUTHENTICATED", "Invalid scoped tool token"); }
   const { requestId, tool, args } = parsed.data;
   if (!payload.sub || payload.purpose !== "authorized-tools" || payload.requestId !== requestId || !Number.isSafeInteger(payload.av)) throw new WorkflowError(401, "UNAUTHENTICATED", "Scoped token binding mismatch");
-  const stage = (name: string) => onStage?.(requestId, tool, name);
-  stage("receipt_read");
   const request = await receipts().findOne({ _id: requestId, userId: payload.sub as string, securityVersion: payload.av as number, status: "ACTIVE", expiresAt: { $gt: new Date() } });
   if (!request) throw new WorkflowError(403, "CHAT_REQUEST_UNAVAILABLE", "Request expired or closed");
-  stage("principal_read");
   const user = await resolvePrincipal({ sub: payload.sub as string, role: "Employee", securityVersion: payload.av as number, sid: request.sid ?? undefined });
   requireCapability(user, "chatbot.data_read", { userId: user.userId, employeeId: user.employeeId });
   if (request.contextHash !== contextHash(user)) throw new WorkflowError(409, "CHAT_AUTHORIZATION_CHANGED", "Authority changed during context preparation");
-  stage("tool_execution");
   let result: unknown,
     documents: DocumentReceipt[] = [],
     projects: ProjectReceipt[] = [],
@@ -1037,8 +1031,7 @@ export async function executeGatewayTool(token: string, body: unknown,
     result = await readDirectory(user);
     directoryReads.push({ digest: digest(result) });
   } else if (tool === "query_policy") {
-    stage("policy_retrieval");
-    const rows = await approvedDocuments(user, args.query ?? "", stage);
+    const rows = await approvedDocuments(user, args.query ?? "");
     documents = rows.map(({ document }) => documentReceipt(document));
     result = rows.map(({ document, text }) => ({ documentId: String(document._id), title: String(document.title ?? ""), version: String(document.version ?? ""), text: text.slice(0, 5000) }));
   } else if (tool === "get_my_kpi") {
@@ -1123,7 +1116,6 @@ export async function executeGatewayTool(token: string, body: unknown,
   if (tool === "validate_context") result = { valid: true };
   // Only an unknown tool falls back; every handled branch above must keep its result.
   if (result === undefined) result = { unavailable: true, reason: "Tool is outside Authorization V1; no guessed data" };
-  stage("receipt_write");
   const record = await receipts().updateOne({ _id: requestId, status: "ACTIVE", expiresAt: { $gt: new Date() } },
     { $addToSet: { documents: { $each: documents }, projects: { $each: projects }, schedules: { $each: schedules }, performanceEvaluations: { $each: performanceEvaluations },
       revenueReads: { $each: revenueReads }, legacyEvaluations: { $each: legacyEvaluations }, candidateSuggestions: { $each: candidateSuggestions },
@@ -1165,79 +1157,6 @@ async function replyWithOwnPerformance(authorization: Awaited<ReturnType<typeof 
       : `Kỳ ${period}. ${data.message ?? 'Chưa có kết quả KPI hiệu suất để hiển thị.'}`;
   return { reply, citations: [], attachments: [], proposedAction: null, abstain: false };
 }
-
-const workspaceHelp = "Mình hỗ trợ tra cứu hồ sơ cá nhân, quy chế nội bộ, lịch ca, công việc và KPI trên Guta Workspace.";
-
-function simpleChatReply(reply: string, decisionSource: string, abstain = false): ChatResult {
-  return { reply, citations: [], attachments: [], proposedAction: null, abstain, decisionSource };
-}
-
-async function replyToSimpleChat(authorization: Awaited<ReturnType<typeof beginAuthorizedChat>>, message: string): Promise<ChatResult | undefined> {
-  const text = message.normalize("NFD").toLocaleLowerCase("vi").replace(/\p{M}/gu, "").replace(/đ/g, "d")
-    .replace(/[\p{P}\p{S}]+/gu, " ").replace(/\s+/g, " ").trim();
-  if (/^(?:(?:da )?(?:xin )?chao(?: buoi (?:sang|trua|chieu|toi))?(?: (?:ban|bot|guta(?: ai)?|guta workspace|tro ly|anh|chi|em|ca nha))?(?: (?:oi|nhe|nha|a))?|(?:hi|hello|hey)(?: (?:ban|bot|guta(?: ai)?))?)$/.test(text)) {
-    return simpleChatReply("Chào bạn! Mình là Guta AI. Bạn muốn tra cứu quy chế, lịch ca, công việc hay KPI?", "greeting-rule");
-  }
-
-  const selfQuestion = text.match(/^(?:(?:toi|minh|em) (?:la ai|ten gi)|ten (?:cua )?(?:toi|minh|em) la gi)(?: trong he thong)?(?: (?:va )?((?:ban )?(?:co the )?(?:giup|ho tro) (?:toi|minh|em) (?:dieu gi|gi|nhung gi)))?$/);
-  if (selfQuestion) {
-    let profile: { fullName?: string; jobTitle?: string | null; unavailable?: boolean };
-    try {
-      const { result } = await executeGatewayTool(authorization.delegationToken, {
-        requestId: authorization.requestId, tool: "get_my_profile", args: {},
-      });
-      profile = result as typeof profile;
-    } catch (error) {
-      if (!(error instanceof AuthorizationDeniedError) || error.code !== "RBAC_DENIED") throw error;
-      return simpleChatReply("Tài khoản của bạn chưa có quyền xem hồ sơ cá nhân.", "self-profile", true);
-    }
-    if (!profile.fullName || profile.unavailable) {
-      return simpleChatReply("Hệ thống chưa có họ tên trong hồ sơ liên kết với tài khoản của bạn.", "self-profile", true);
-    }
-    const title = profile.jobTitle ? ` Chức danh của bạn là ${profile.jobTitle}.` : "";
-    const help = selfQuestion[1] ? `\n\n${workspaceHelp}` : "";
-    return simpleChatReply(`Theo hồ sơ đang đăng nhập, bạn là ${profile.fullName}.${title}${help}`, "self-profile");
-  }
-
-  const workContext = /\b(?:guta|crm|nhan su|nhan vien|ho so|quy che|noi quy|quy dinh|quy trinh|tai lieu|lich ca|lich lam|ca truc|doi ca|cham cong|nghi phep|di tre|di muon|cong viec|nhiem vu|cua hang|doanh thu|kpi|tien ket|ket tien|uy quyen)\b/;
-  const outsideTopic = /\b(?:html|css|javascript|python|lap trinh|thoi tiet|ty so bong da|lich thi dau|ke chuyen cuoi|viet tho|giai bai tap|giai toan|gia bitcoin|du lich|goi y phim)\b/;
-  if (outsideTopic.test(text) && !workContext.test(text)) {
-    return simpleChatReply(`Câu hỏi này nằm ngoài phạm vi hỗ trợ. ${workspaceHelp}`, "workspace-scope-rule", true);
-  }
-  return undefined;
-}
-
-async function replyWithAttendancePolicy(authorization: Awaited<ReturnType<typeof beginAuthorizedChat>>, query: string): Promise<ChatResult> {
-  const { result } = await executeGatewayTool(authorization.delegationToken, {
-    requestId: authorization.requestId, tool: "query_policy", args: { query },
-  });
-  const excerpts = (Array.isArray(result) ? result as Array<{ text: string }> : []).map(({ text }) => `> ${text}`);
-  const asksAboutMinutes = /\b\d{1,3}\s*(?:phút|phut|p)\b/iu.test(query.normalize("NFC"));
-  return {
-    reply: excerpts.length
-      ? (asksAboutMinutes
-        ? "Mình tìm thấy nội dung liên quan đến đi trễ. Bạn có thể đối chiếu đoạn trích và hỏi quản lý ca nếu tài liệu chưa nêu rõ cách xử lý cho số phút này.\n\n"
-        : "Mình tìm thấy nội dung sau về việc đi trễ hoặc đi muộn. Nếu cần xác nhận có được vào ca muộn hoặc cách xử lý, bạn có thể hỏi quản lý ca.\n\n") + excerpts.join("\n\n")
-      : "Mình chưa tìm thấy quy định về đi trễ trong tài liệu bạn có quyền xem. Bạn có thể hỏi quản lý ca để xác nhận.",
-    citations: [], attachments: [], proposedAction: null, abstain: !excerpts.length,
-    decisionSource: "policy-excerpt",
-  };
-}
-
-async function replyWithPolicyEvidence(authorization: Awaited<ReturnType<typeof beginAuthorizedChat>>, query: string, subject: string): Promise<ChatResult> {
-  const { result } = await executeGatewayTool(authorization.delegationToken, {
-    requestId: authorization.requestId, tool: "query_policy", args: { query },
-  });
-  const rows = Array.isArray(result) ? result as Array<{ title: string; text: string }> : [];
-  const excerpts = rows.map(({ title, text }) => `**${title}**\n\n> ${policyReplyExcerpt(text, subject)}`);
-  return {
-    reply: excerpts.length
-      ? "Mình tìm được các đoạn trích sau trong tài liệu bạn có quyền xem:\n\n" + excerpts.join("\n\n")
-      : "Mình chưa tìm thấy đoạn nào về nội dung này trong tài liệu bạn có quyền xem. Bạn có thể nêu rõ tên quy chế hoặc hỏi người phụ trách.",
-    citations: [], attachments: [], proposedAction: null, abstain: !excerpts.length, decisionSource: "policy-excerpt",
-  };
-}
-
 export async function revalidateChatAuthorization(user: AuthenticatedUser, requestId: string): Promise<{ current: AuthenticatedUser; row: ChatAuthorizationRequestDoc; citations: { document: string; version: string; score: number; article?: string }[]; attachments: { title: string; type: "pdf" | "image"; url: string; fileName: string }[] }> {
   const row = await receipts().findOne({ _id: requestId, userId: user.userId, securityVersion: user.securityVersion, status: "ACTIVE", expiresAt: { $gt: new Date() } });
   if (!row) throw new WorkflowError(403, "CHAT_REQUEST_UNAVAILABLE", "Request no longer valid");
@@ -1250,11 +1169,8 @@ export async function revalidateChatAuthorization(user: AuthenticatedUser, reque
   if (row.contextHash !== contextHash(current)) throw new WorkflowError(409, "CHAT_AUTHORIZATION_CHANGED", "Authority changed while generating a response");
   const citations: { document: string; version: string; score: number; article?: string }[] = [];
   const attachments: { title: string; type: "pdf" | "image"; url: string; fileName: string }[] = [];
-  const documents = row.documents.length ? await mongoose.connection.collection("policies")
-    .find({ _id: { $in: row.documents.map((receipt) => objectId(receipt.documentId)) } }).toArray() : [];
-  const documentsById = new Map(documents.map((document) => [String(document._id), document]));
   for (const receipt of row.documents) {
-    const document = documentsById.get(receipt.documentId);
+    const document = await mongoose.connection.collection("policies").findOne({ _id: objectId(receipt.documentId) });
     if (!document || !documentAllowed(current, document) || documentReceipt(document).digest !== receipt.digest) {
       throw new WorkflowError(403, "DOCUMENT_ACCESS_CHANGED", "Document ACL changed during response");
     }
@@ -1266,17 +1182,10 @@ export async function revalidateChatAuthorization(user: AuthenticatedUser, reque
       attachments.push({ title: String(document.title), type: attachment.category === "pdf" ? "pdf" : "image", url, fileName: String(attachment.filename) });
     }
   }
-  if (row.projects.length) {
-    const projectIds = row.projects.map((receipt) => objectId(receipt.projectId));
-    const projects = await ProjectModel.find({ $and: [{ _id: { $in: projectIds } }, projectReadScope(current)] })
-      .select("version").lean();
-    const versions = new Map(projects.map((project) => [String(project._id), project.version ?? 1]));
-    for (const receipt of row.projects) {
-      const version = versions.get(receipt.projectId);
-      if (version === undefined) throw new WorkflowError(404, "RESOURCE_NOT_FOUND", "Không tìm thấy công việc.");
-      if (version !== receipt.version) {
-        throw new WorkflowError(409, "CHAT_RESOURCE_CHANGED", "Project changed during response");
-      }
+  for (const receipt of row.projects) {
+    const project = await visibleProject(current, receipt.projectId);
+    if ((project.version ?? 1) !== receipt.version) {
+      throw new WorkflowError(409, "CHAT_RESOURCE_CHANGED", "Project changed during response");
     }
   }
   for (const receipt of row.schedules ?? []) {
@@ -1436,24 +1345,18 @@ export function computeProposalReply(proposedAction: any, period: string | null 
 
 export async function authorizedChat(user: AuthenticatedUser, message: string, conversationId?: string,
   onValidated?: (response: unknown, evidence: ChatHistoryEvidence) => Promise<void>) {
-  const previewQuery = markdownPreviewQuestion(message);
-  const period = previewQuery === undefined ? revenueOpenIntent(message) : undefined;
+  const period = revenueOpenIntent(message);
   const performancePeriod = ownPerformancePeriod(message);
   const authorization = await beginAuthorizedChat(user, period ?? undefined);
   try {
-    let result: ChatResult = previewQuery !== undefined ? await replyFromMarkdownPreview(previewQuery)
-      : await replyToSimpleChat(authorization, message) ?? (period === null
+    const result: ChatResult = period === null
       ? { reply: "Bạn muốn xem trước kỳ nào? Hãy ghi rõ tháng, ví dụ 11/2026.", citations: [], attachments: [], proposedAction: null, abstain: false }
       : performancePeriod ? await replyWithOwnPerformance(authorization, performancePeriod)
-        : isAttendanceDelayQuestion(message) ? await replyWithAttendancePolicy(authorization, message)
-          : await chatWithAiService(message, {}, conversationId, authorization));
-    const subject = result.degraded && period === undefined ? policyLookupSubject(message) : undefined;
-    if (subject) result = await replyWithPolicyEvidence(authorization, message, subject);
+        : await chatWithAiService(message, {}, conversationId, authorization);
     const { current, row, citations, attachments } = await revalidateChatAuthorization(user, authorization.requestId);
     const proposedAction = await reloadServerProposedAction(current, row);
     const reply = computeProposalReply(proposedAction, period, result.reply);
-    const response = { ...result, reply, citations: result.abstain ? [] : previewQuery === undefined ? citations : result.citations,
-      attachments: result.abstain ? [] : attachments, proposedAction };
+    const response = { ...result, reply, citations, attachments, proposedAction };
     if (onValidated) {
       const actionEvidence = proposalActionEvidence(proposedAction, row);
       await onValidated(response, {
@@ -1490,12 +1393,10 @@ export async function authorizedChatStream(
   if (callbacks.signal?.aborted) {
     throw new WorkflowError(499, 'CLIENT_CLOSED_REQUEST', 'Yêu cầu đã bị hủy');
   }
-  const previewQuery = markdownPreviewQuestion(message);
-  const period = previewQuery === undefined ? revenueOpenIntent(message) : undefined;
+  const period = revenueOpenIntent(message);
   const performancePeriod = ownPerformancePeriod(message);
   const authorization = await beginAuthorizedChat(user, period ?? undefined);
 
-  const policySubject = period === undefined ? policyLookupSubject(message) : undefined;
   // ponytail: bounded coalescing with 40ms timer / 120 chars ceiling avoids per-token revalidation amplification; upgrade path: adaptive pacing based on upstream RTT.
   const COALESCE_DELAY_MS = 40;
   const COALESCE_MAX_CHARS = 120;
@@ -1573,16 +1474,10 @@ export async function authorizedChatStream(
 
   try {
     let result: ChatResult;
-    const simpleReply = previewQuery === undefined ? await replyToSimpleChat(authorization, message)
-      : await replyFromMarkdownPreview(previewQuery);
-    if (simpleReply) {
-      result = simpleReply;
-    } else if (period === null) {
+    if (period === null) {
       result = { reply: "Bạn muốn xem trước kỳ nào? Hãy ghi rõ tháng, ví dụ 11/2026.", citations: [], attachments: [], proposedAction: null, abstain: false };
     } else if (performancePeriod) {
       result = await replyWithOwnPerformance(authorization, performancePeriod);
-    } else if (isAttendanceDelayQuestion(message)) {
-      result = await replyWithAttendancePolicy(authorization, message);
     } else {
       try {
         result = await streamChatWithAiService(
@@ -1597,9 +1492,6 @@ export async function authorizedChatStream(
               if (callbacks.signal?.aborted) {
                 throw new WorkflowError(499, 'CLIENT_CLOSED_REQUEST', 'Yêu cầu đã bị hủy');
               }
-              // Policy answers can contain several large source documents. Validate
-              // all of that evidence once before sending the complete answer.
-              if (policySubject) return;
               pendingDeltas.push(delta);
               pendingChars += delta.length;
               if (pendingChars >= COALESCE_MAX_CHARS) {
@@ -1613,9 +1505,7 @@ export async function authorizedChatStream(
       } catch (streamErr) {
         await flushPromise.catch(() => {});
         if (flushError) throw flushError;
-        if (!policySubject || callbacks.signal?.aborted || !(streamErr instanceof WorkflowError)
-          || !['AI_SERVICE_TIMEOUT', 'AI_SERVICE_UNAVAILABLE', 'LLM_UNAVAILABLE'].includes(streamErr.code)) throw streamErr;
-        result = await replyWithPolicyEvidence(authorization, message, policySubject);
+        throw streamErr;
       }
     }
 
@@ -1635,8 +1525,7 @@ export async function authorizedChatStream(
     }
     const proposedAction = await reloadServerProposedAction(current, row);
     const reply = computeProposalReply(proposedAction, period, result.reply);
-    const response = { ...result, reply, citations: result.abstain ? [] : previewQuery === undefined ? citations : result.citations,
-      attachments: result.abstain ? [] : attachments, proposedAction };
+    const response = { ...result, reply, citations, attachments, proposedAction };
     if (callbacks.signal?.aborted) {
       throw new WorkflowError(499, 'CLIENT_CLOSED_REQUEST', 'Yêu cầu đã bị hủy');
     }

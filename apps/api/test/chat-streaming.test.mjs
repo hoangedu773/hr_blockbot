@@ -144,118 +144,6 @@ async function collectSseEvents(response) {
   return events;
 }
 
-test('standalone greetings complete without calling the upstream AI service', async () => {
-  for (const message of ['Xin chào', 'XIN CHAO 👋', 'Chào bạn ơi!', 'Hello!']) {
-    const response = await callPost('staff', '/chat/stream', { message, clientMessageId: randomUUID() });
-    const events = await collectSseEvents(response);
-    assert.equal(response.status, 200);
-    assert.deepEqual(events.map(({ event }) => event), ['accepted', 'done']);
-    const { turn } = events[1].data;
-    assert.equal(turn.status, 'COMPLETED');
-    assert.match(turn.reply, /Chào bạn! Mình là Guta AI/);
-    assert.deepEqual(turn.citations, []);
-    assert.equal(turn.proposedAction, null);
-  }
-  const jsonResponse = await callPost('staff', '/chat', { message: 'Chào Guta AI!' });
-  const json = await jsonResponse.json();
-  assert.equal(jsonResponse.status, 200);
-  assert.equal(json.decisionSource, 'greeting-rule');
-  assert.deepEqual(json.citations, []);
-  assert.equal(upstreamCalls, 0);
-});
-
-test('self identity questions read and record only the signed-in profile', async () => {
-  const response = await callPost('staff', '/chat/stream', { message: 'Tôi là ai?', clientMessageId: randomUUID() });
-  const events = await collectSseEvents(response);
-  assert.equal(response.status, 200);
-  assert.deepEqual(events.map(({ event }) => event), ['accepted', 'done']);
-  const { turn } = events[1].data;
-  assert.equal(turn.status, 'COMPLETED');
-  assert.match(turn.reply, /Isolated V1 staff\./);
-  assert.doesNotMatch(turn.reply, /NEVER_SEND_BANK|fixture-contact|Isolated V1 sm/);
-  assert.deepEqual(turn.citations, []);
-  const saved = await Turn.findById(`${events[1].data.conversationId}:${turn.id}`).lean();
-  assert.equal(saved.evidence.profileReads.length, 1);
-  assert.deepEqual(saved.evidence.documents, []);
-
-  const jsonResponse = await callPost('staff', '/chat', { message: 'Tôi là ai bạn có thể giúp tôi điều gì' });
-  const json = await jsonResponse.json();
-  assert.equal(jsonResponse.status, 200);
-  assert.match(json.reply, /Isolated V1 staff\./);
-  assert.match(json.reply, /quy chế nội bộ, lịch ca, công việc và KPI/);
-  assert.equal(json.decisionSource, 'self-profile');
-  assert.equal(upstreamCalls, 0);
-});
-
-test('clear outside topics get a scope reply while mixed work questions continue through the gateway', async () => {
-  for (const message of ['Bạn biết HTML là gì k?', 'Dự báo thời tiết Đà Lạt hôm nay']) {
-    const response = await callPost('staff', '/chat/stream', { message, clientMessageId: randomUUID() });
-    const events = await collectSseEvents(response);
-    assert.equal(response.status, 200);
-    assert.deepEqual(events.map(({ event }) => event), ['accepted', 'done']);
-    assert.match(events[1].data.turn.reply, /ngoài phạm vi hỗ trợ/);
-    assert.deepEqual(events[1].data.turn.citations, []);
-  }
-  const jsonResponse = await callPost('staff', '/chat', { message: 'Dạy tôi HTML' });
-  assert.equal((await jsonResponse.json()).decisionSource, 'workspace-scope-rule');
-  assert.equal(upstreamCalls, 0);
-
-  for (const message of ['Thời tiết xấu thì xin đổi ca thế nào?', 'Tôi là ai và cho xem lịch làm của tôi']) {
-    const response = await callPost('staff', '/chat', { message });
-    assert.equal(response.status, 200);
-    assert.equal((await response.json()).decisionSource, 'isolated-provider');
-  }
-  assert.equal(upstreamCalls, 2);
-});
-
-test('policy lookup returns only the completed authorized excerpt if the provider times out mid-answer', async () => {
-  upstreamHandler = async (req, res) => {
-    for await (const _chunk of req) { /* wait for the request body */ }
-    if (req.url.endsWith('/stream')) {
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      res.write('event: delta\ndata: {"delta":"Incomplete provider text must be withheld."}\n\n');
-      res.end('event: error\ndata: {"code":"AI_SERVICE_TIMEOUT"}\n\n');
-    } else {
-      res.writeHead(503, { 'Content-Type': 'application/json' });
-      res.end('{}');
-    }
-  };
-
-  const message = 'Quy trình phục vụ chuẩn Guta';
-  const response = await callPost('staff', '/chat/stream', { message, clientMessageId: randomUUID() });
-  const events = await collectSseEvents(response);
-  assert.deepEqual(events.map(({ event }) => event), ['accepted', 'done']);
-  const { turn } = events[1].data;
-  assert.equal(turn.status, 'COMPLETED');
-  assert.match(turn.reply, /Tài liệu hướng dẫn pha chế và phục vụ khách hàng/);
-  assert.deepEqual(turn.citations.map(({ document }) => document), ['Quy trình phục vụ chuẩn Guta']);
-  assert.equal(turn.proposedAction, null);
-
-  const jsonResponse = await callPost('staff', '/chat', { message });
-  const json = await jsonResponse.json();
-  assert.equal(jsonResponse.status, 200);
-  assert.equal(json.decisionSource, 'policy-excerpt');
-  assert.deepEqual(json.citations.map(({ document }) => document), ['Quy trình phục vụ chuẩn Guta']);
-});
-
-test('policy stream preserves a complete model answer and returns it with verified sources', async () => {
-  upstreamHandler = async (req, res) => {
-    let raw = '';
-    for await (const chunk of req) raw += chunk;
-    const body = JSON.parse(raw);
-    await executeGatewayTool(body.delegationToken, { requestId: body.requestId, tool: 'query_policy', args: { query: body.message } });
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    res.write('event: delta\ndata: {"delta":"Trả lời từ "}\n\n');
-    res.write('event: delta\ndata: {"delta":"quy trình đã duyệt."}\n\n');
-    res.end('event: done\ndata: {"result":{"reply":"Trả lời từ quy trình đã duyệt."}}\n\n');
-  };
-  const response = await callPost('staff', '/chat/stream', { message: 'Chào bạn, quy trình phục vụ chuẩn Guta?', clientMessageId: randomUUID() });
-  const events = await collectSseEvents(response);
-  assert.deepEqual(events.map(({ event }) => event), ['accepted', 'done']);
-  assert.equal(events[1].data.turn.reply, 'Trả lời từ quy trình đã duyệt.');
-  assert.deepEqual(events[1].data.turn.citations.map(({ document }) => document), ['Quy trình phục vụ chuẩn Guta']);
-});
-
 // ----------------------------------------------------------------------------
 // 1. Partial chunk while upstream open
 // ----------------------------------------------------------------------------
@@ -279,7 +167,7 @@ test('1. partial chunk while upstream open: stream emits accepted, chunks, and d
 
   const clientMessageId = randomUUID();
   const res = await callPost('staff', '/chat/stream', {
-    message: 'Bạn có thể giúp gì?',
+    message: 'Xin chào',
     clientMessageId,
   });
 
@@ -1308,7 +1196,7 @@ test('a missing AI stream endpoint falls back to the scoped JSON endpoint and sa
     res.end(JSON.stringify({ reply: 'Xin chào từ dịch vụ tương thích.', abstain: false, proposedAction: { type: 'untrusted' } }));
   };
   const clientMessageId = randomUUID();
-  const response = await callPost('staff', '/chat/stream', { message: 'Bạn hỗ trợ những việc nào?', clientMessageId });
+  const response = await callPost('staff', '/chat/stream', { message: 'hi', clientMessageId });
   assert.equal(response.status, 200);
   const events = await collectSseEvents(response);
   assert.equal(events.at(-1).event, 'done');
