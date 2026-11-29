@@ -129,6 +129,9 @@ test('late-arrival chat cites a timekeeping guide when PDF extraction joins word
     for (const message of [
       'tôi đi làm trễ dc k',
       'đi trễ 14p có bị gì không',
+      'đi trễ 14p có bị gì koong',
+      'di tre 14 p co bi gi khongg?',
+      'đi muộn 14 phút có sao hong',
       'đi muộn 14 phút có bị phạt không?',
       'Quy định đi trễ quá 15 phút',
       'Tài liệu CHẤM CÔNG NHÂN VIÊN APP GUTA CAFE nói gì về đi trễ? Trả lời ngắn gọn.',
@@ -140,7 +143,7 @@ test('late-arrival chat cites a timekeeping guide when PDF extraction joins word
       assert.deepEqual(response.body.citations.map(({ document }) => document), ['Hướng dẫn chấm công']);
     }
     const stream = await request('staff', '/chat/stream', {
-      message: 'đi trễ 14p có bị gì không', clientMessageId: randomUUID(),
+      message: 'đi trễ 14p có bị gì koong', clientMessageId: randomUUID(),
     });
     assert.match(stream.body, /event: done/);
     assert.match(stream.body, /cách xử lý cho số phút này/);

@@ -164,8 +164,9 @@ function bestAttendanceChunk(content: unknown, chunks: unknown) {
 }
 
 export function isAttendanceDelayQuestion(query: string): boolean {
-  const folded = normalizeText(query).normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
-  return /^(?:cho (?:toi|minh|em) hoi )?(?:neu )?(?:(?:toi|minh|em) )?(?:di|den|toi) (?:lam )?(?:tre|muon)(?: \d{1,3}\s*(?:phut|p))?(?: (?:thi sao|co sao khong|co sao k|duoc khong|duoc k|dc ko|dc k|dc khong|co duoc khong|co duoc k|xu ly the nao|phai lam sao|(?:co )?bi (?:gi|phat) (?:khong|ko|k)))?$/.test(folded)
+  const folded = normalizeText(query).normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d")
+    .replace(/ (?:k|ko|ko+ng+|kho+ng+|hong|hok|khum)$/u, " khong");
+  return /^(?:cho (?:toi|minh|em) hoi )?(?:neu )?(?:(?:toi|minh|em) )?(?:di|den|toi) (?:lam )?(?:tre|muon)(?: \d{1,3}\s*(?:phut|p))?(?: (?:thi sao|co sao khong|(?:co )?duoc khong|dc khong|xu ly the nao|phai lam sao|(?:co )?bi (?:gi|phat) khong))?$/.test(folded)
     || /^quy dinh (?:ve )?di (?:lam )?(?:tre|muon)(?: (?:(?:qua |tu )?\d{1,3} phut|duoc neu o dau))?$/.test(folded)
     || /^tai lieu cham cong nhan vien app guta cafe(?: pdf)? noi gi ve di (?:lam )?(?:tre|muon)(?: tra loi ngan gon)?$/.test(folded);
 }
