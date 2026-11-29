@@ -1212,9 +1212,12 @@ async function replyWithAttendancePolicy(authorization: Awaited<ReturnType<typeo
     requestId: authorization.requestId, tool: "query_policy", args: { query },
   });
   const excerpts = (Array.isArray(result) ? result as Array<{ text: string }> : []).map(({ text }) => `> ${text}`);
+  const asksAboutMinutes = /\b\d{1,3}\s*(?:phút|phut|p)\b/iu.test(query.normalize("NFC"));
   return {
     reply: excerpts.length
-      ? "Mình tìm thấy nội dung sau về việc đi trễ hoặc đi muộn. Nếu cần xác nhận có được vào ca muộn hoặc cách xử lý, bạn có thể hỏi quản lý ca.\n\n" + excerpts.join("\n\n")
+      ? (asksAboutMinutes
+        ? "Mình tìm thấy nội dung liên quan đến đi trễ. Bạn có thể đối chiếu đoạn trích và hỏi quản lý ca nếu tài liệu chưa nêu rõ cách xử lý cho số phút này.\n\n"
+        : "Mình tìm thấy nội dung sau về việc đi trễ hoặc đi muộn. Nếu cần xác nhận có được vào ca muộn hoặc cách xử lý, bạn có thể hỏi quản lý ca.\n\n") + excerpts.join("\n\n")
       : "Mình chưa tìm thấy quy định về đi trễ trong tài liệu bạn có quyền xem. Bạn có thể hỏi quản lý ca để xác nhận.",
     citations: [], attachments: [], proposedAction: null, abstain: !excerpts.length,
     decisionSource: "policy-excerpt",
@@ -1449,7 +1452,8 @@ export async function authorizedChat(user: AuthenticatedUser, message: string, c
     const { current, row, citations, attachments } = await revalidateChatAuthorization(user, authorization.requestId);
     const proposedAction = await reloadServerProposedAction(current, row);
     const reply = computeProposalReply(proposedAction, period, result.reply);
-    const response = { ...result, reply, citations: previewQuery === undefined ? citations : result.citations, attachments, proposedAction };
+    const response = { ...result, reply, citations: result.abstain ? [] : previewQuery === undefined ? citations : result.citations,
+      attachments: result.abstain ? [] : attachments, proposedAction };
     if (onValidated) {
       const actionEvidence = proposalActionEvidence(proposedAction, row);
       await onValidated(response, {
@@ -1631,7 +1635,8 @@ export async function authorizedChatStream(
     }
     const proposedAction = await reloadServerProposedAction(current, row);
     const reply = computeProposalReply(proposedAction, period, result.reply);
-    const response = { ...result, reply, citations: previewQuery === undefined ? citations : result.citations, attachments, proposedAction };
+    const response = { ...result, reply, citations: result.abstain ? [] : previewQuery === undefined ? citations : result.citations,
+      attachments: result.abstain ? [] : attachments, proposedAction };
     if (callbacks.signal?.aborted) {
       throw new WorkflowError(499, 'CLIENT_CLOSED_REQUEST', 'Yêu cầu đã bị hủy');
     }

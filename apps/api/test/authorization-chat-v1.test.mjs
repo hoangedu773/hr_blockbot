@@ -125,8 +125,11 @@ test('late-arrival chat cites a timekeeping guide when PDF extraction joins word
     chunks: [{ text: 'Xem lịch sửviệc làm, tổng giờcông, sốlần đi trễvà vềsớm.' }],
   });
   try {
+    const start = outbound.length;
     for (const message of [
       'tôi đi làm trễ dc k',
+      'đi trễ 14p có bị gì không',
+      'đi muộn 14 phút có bị phạt không?',
       'Quy định đi trễ quá 15 phút',
       'Tài liệu CHẤM CÔNG NHÂN VIÊN APP GUTA CAFE nói gì về đi trễ? Trả lời ngắn gọn.',
     ]) {
@@ -136,6 +139,12 @@ test('late-arrival chat cites a timekeeping guide when PDF extraction joins word
       assert.match(response.body.reply, /đi trễvà vềsớm/);
       assert.deepEqual(response.body.citations.map(({ document }) => document), ['Hướng dẫn chấm công']);
     }
+    const stream = await request('staff', '/chat/stream', {
+      message: 'đi trễ 14p có bị gì không', clientMessageId: randomUUID(),
+    });
+    assert.match(stream.body, /event: done/);
+    assert.match(stream.body, /cách xử lý cho số phút này/);
+    assert.equal(outbound.length, start);
   } finally {
     await collection.deleteOne({ _id: guide.insertedId });
   }
