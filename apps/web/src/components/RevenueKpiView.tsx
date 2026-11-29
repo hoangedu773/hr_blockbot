@@ -17,8 +17,8 @@ import './revenue-kpi.css';
 
 const money = (n: number | null | undefined) =>
   n == null ? '—' : new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 0 }).format(n);
-const percentage = (n: number | null | undefined) =>
-  n == null ? '—' : new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(n) + '%';
+const percentage = (n: number | null | undefined, signed = false) =>
+  n == null ? '—' : new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2, signDisplay: signed ? 'exceptZero' : 'auto' }).format(n) + '%';
 const date = (s: string | null) =>
   s ? new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short' }).format(new Date(s)) : '—';
 
@@ -1219,7 +1219,7 @@ export function RevenueKpiView() {
                             className={`rk-ai-pill ${a.aiProposal.degraded ? 'degraded' : ''}`}
                             title={a.aiProposal.rationale ?? ''}
                           >
-                            <AppIcon name="sparkles" size={12} style={{ marginRight: '3px' }} />+{percentage(a.aiProposal.suggestedGrowthPercent)}
+                            <AppIcon name="sparkles" size={12} style={{ marginRight: '3px' }} />{percentage(a.aiProposal.suggestedGrowthPercent, true)}
                           </span>
                         ) : (
                           <span className="text-muted">—</span>

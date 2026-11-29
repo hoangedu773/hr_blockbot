@@ -8,10 +8,12 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import os
 import re
 import secrets
 import sys
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, date
 from typing import Any, AsyncIterator
@@ -32,6 +34,12 @@ from app.llm.chain import provider_cache
 from app.performance_kpi import SuggestTaskStructureRequest, SummarizeEvaluationRequest, ExplainKpiRequest, suggest_structure, summarize_evaluation, explain_kpi
 
 REVENUE_KPI_TOOLS = frozenset({"get_my_revenue_kpi", "list_my_pending_actions", "get_revenue_kpi_detail", "get_my_tasks"})
+POLICY_INTENT = re.compile(
+    r"\b(?:quy\s+(?:dinh|che|trinh)|noi\s+quy|chinh\s+sach|"
+    r"tai\s+lieu|bieu\s+mau|huong\s+dan|cach\s+tinh|cong\s+thuc|"
+    r"nghi\s+phep|di\s+(?:lam\s+)?(?:tre|muon))\b"
+)
+chat_logger = logging.getLogger("uvicorn.error")
 CANONICAL_ASSIGNMENT_ID = re.compile(r"(?<![0-9a-f])[0-9a-f]{24}(?![0-9a-f])")
 REVENUE_INTENT = re.compile(r"(kpi\s+doanh\s*thu|doanh\s*thu|revenue)", re.IGNORECASE)
 PENDING_INTENT = re.compile(r"(việc cần xử lý|việc chờ xử lý|chờ xử lý|chờ xác nhận|cần xử lý|việc nào cần|cần làm gì|pending|nhắc việc)", re.IGNORECASE)
@@ -301,6 +309,9 @@ async def _authorized_chat(request: AuthorizedChatRequest, x_ai_service_key: str
 
 async def _prepare_chat(request: AuthorizedChatRequest, key: str) -> dict | PreparedChatContext:
     url = _gateway_url(request.authorizationOrigin)
+    folded_message = "".join(char for char in unicodedata.normalize("NFD", request.message.casefold())
+                             if unicodedata.category(char) != "Mn").replace("đ", "d")
+    policy_intent = POLICY_INTENT.search(folded_message) is not None
     try:
         raw_mode = (os.getenv("JEV_V1_MODE") or "OFF").strip().upper()
         mode = "LIVE" if live_mode_enabled() else shadow_mode()
@@ -451,8 +462,9 @@ async def _prepare_chat(request: AuthorizedChatRequest, key: str) -> dict | Prep
                 raise
             except (httpx.HTTPError, ValueError, AttributeError):
                 raise HTTPException(503, "Scoped preflight unavailable") from None
-        calls = [(tool, {"query": request.message} if tool == "query_policy" else {})
-                 for tool in ("get_my_profile", "list_projects", "query_policy")]
+        calls = [("get_my_profile", {}), ("list_projects", {})]
+        if policy_intent:
+            calls.append(("query_policy", {"query": request.message}))
         needs_assignment_id = False
         needs_schedule_context = False
         period = requested_kpi_period(request.message)
@@ -533,12 +545,18 @@ async def _prepare_chat(request: AuthorizedChatRequest, key: str) -> dict | Prep
             period = requested_kpi_period(request.message)
             calls.append(("get_my_tasks", {"period": period} if period else {}))
         _SKIPPED = object()
+        _POLICY_TIMEOUT = object()
 
         async def _fetch_tool(tool: str, args: dict[str, Any], sem: asyncio.Semaphore) -> tuple[str, Any]:
             async with sem:
                 try:
                     response = await client.post(url, headers={"x-ai-service-key": key, "Authorization": "Bearer " + request.delegationToken},
                         json={"requestId": request.requestId, "tool": tool, "args": args}, timeout=remaining_seconds(5))
+                except httpx.TimeoutException:
+                    if tool == "query_policy":
+                        chat_logger.warning("chat_policy_lookup_timeout request_id=%s", request.requestId)
+                        return tool, _POLICY_TIMEOUT
+                    raise HTTPException(503, "Scoped gateway unavailable") from None
                 except httpx.HTTPError:
                     raise HTTPException(503, "Scoped gateway unavailable") from None
                 if response.status_code == 401:
@@ -587,7 +605,7 @@ async def _prepare_chat(request: AuthorizedChatRequest, key: str) -> dict | Prep
         results_map = dict(results)
         for tool, _ in calls:
             res = results_map.get(tool)
-            if res is not _SKIPPED and res is not None:
+            if res is not _SKIPPED and res is not _POLICY_TIMEOUT and res is not None:
                 contexts[tool] = res
 
         # Barrier: validate_context runs alone AFTER all reads complete and BEFORE provider
@@ -600,11 +618,14 @@ async def _prepare_chat(request: AuthorizedChatRequest, key: str) -> dict | Prep
             raise HTTPException(401, "End-user delegation is no longer valid")
         if barrier.status_code != 200 or barrier.json().get("result", {}).get("valid") is not True:
             raise HTTPException(503, "Scoped gateway read could not be verified")
+    if results_map.get("query_policy") is _POLICY_TIMEOUT:
+        return {"reply": "Mình chưa truy xuất được tài liệu quy chế cho câu này. Bạn có thể thử lại sau.",
+                "citations": [], "attachments": [], "proposedAction": None, "abstain": True,
+                "degraded": False, "decisionSource": "authorization-v1", **analysis}
     performance = contexts.get("get_my_kpi")
     revenue_read = REVENUE_KPI_TOOLS & contexts.keys()
     pending_intent = PENDING_INTENT.search(request.message) is not None or needs_assignment_id
     department_read = "get_department_kpi" in contexts
-    policy_intent = re.search(r"(quy định|quy chế|quy trình|hướng dẫn|cách tính|công thức)", request.message, re.IGNORECASE) is not None
     if isinstance(performance, dict) and performance.get("kind") == "performance_kpi" and not revenue_read and not pending_intent and not department_read and not policy_intent:
         # Grounded API explanation, same API/audit as Web. No model rescores it.
         return {"reply": str(performance.get("summary", ""))[:16000] + "\n" + "\n".join(performance.get("advice", [])),
